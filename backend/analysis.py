@@ -209,13 +209,89 @@ def wilson_interval(negative, total, z=1.96):
 
 class AnalysisEngine:
     def __init__(self, assessor=None, model_version="vader3.3.2_zh_domain_v1", score_method="bayesian_time_v1",
-                 screening_mode="rules"):
+                 screening_mode="rules", *, review_analysis_policy=None, embedding_provider=None,
+                 embedding_model=None):
         if score_method not in {"mean_v1", "bayesian_v1", "bayesian_time_v1"}:
             raise ValueError("Unknown scoring method")
         self.assessor = assessor or rule_assessment
         self.model_version = model_version
         self.score_method = score_method
         self.screening_mode = screening_mode
+        if embedding_provider is not None and not callable(embedding_provider):
+            raise ValueError("embedding_provider must be callable")
+        if embedding_model is not None and not isinstance(embedding_model, str):
+            raise ValueError("embedding_model must be a string")
+        self.embedding_provider = embedding_provider
+        self.embedding_model = embedding_model
+        if review_analysis_policy is not None and not isinstance(review_analysis_policy, dict):
+            raise ValueError("Review analysis policy must be a mapping")
+        self.review_analysis_policy = dict(review_analysis_policy or {})
+        allowed = {"lexical_threshold", "semantic_threshold", "min_text_length", "max_pairwise_reviews",
+                   "high_rating", "window_days", "sample_complete", "date_semantics", "timezone_confirmed"}
+        if set(self.review_analysis_policy) - allowed:
+            raise ValueError("Unknown review analysis policy field")
+        if self.review_analysis_policy:
+            from .review_anomalies import analyse_anomalies
+            from .review_similarity import analyse_similarity
+            similarity_keys = {"lexical_threshold", "semantic_threshold", "min_text_length", "max_pairwise_reviews"}
+            # Validate policy before an embedding provider can make a request.
+            analyse_similarity([], **{key: value for key, value in self.review_analysis_policy.items() if key in similarity_keys})
+            analyse_anomalies([], **{key: value for key, value in self.review_analysis_policy.items() if key not in similarity_keys})
+
+    def _batch_analysis(self, unique, cancel_check, now):
+        from .review_anomalies import VERSION as anomaly_version, analyse_anomalies
+        from .review_signals import VERSION as signal_version, detect_text_signals
+        from .review_similarity import VERSION as similarity_version, analyse_similarity
+
+        started = time.perf_counter()
+        texts, records, contexts = {}, [], {}
+        for review_id, row in unique.items():
+            cancel_check()
+            text = normalized_text(row.get("content"))
+            texts[review_id] = text
+            records.append({**row, "review_id": review_id, "content": text, "polarity": sentiment(text)})
+            contexts[review_id] = {"review_id": review_id, **detect_text_signals(text), "similarity_groups": []}
+        policy = self.review_analysis_policy
+        similarity_policy = {key: value for key, value in policy.items() if key in {
+            "lexical_threshold", "semantic_threshold", "min_text_length", "max_pairwise_reviews"}}
+        embeddings, embedding_error = None, None
+        eligible = [row for row in records if len(row["content"].strip()) >= policy.get("min_text_length", 20)]
+        if self.embedding_provider is not None and 0 < len(eligible) <= policy.get("max_pairwise_reviews", 200):
+            cancel_check()
+            try:
+                vectors = self.embedding_provider([row["content"] for row in eligible])
+                cancel_check()
+                if not isinstance(vectors, (list, tuple)) or len(vectors) != len(eligible):
+                    embedding_error = "INVALID_EMBEDDING_RESPONSE"
+                else:
+                    embeddings = {row["review_id"]: vector for row, vector in zip(eligible, vectors)}
+            except InterruptedError:
+                raise
+            except (RuntimeError, ValueError, TypeError, OSError):
+                cancel_check()
+                embedding_error = "EMBEDDING_PROVIDER_UNAVAILABLE"
+        similarity = analyse_similarity(records, embeddings=embeddings, cancel_check=cancel_check, **similarity_policy)
+        if embedding_error:
+            similarity["semantic"] = {"status": "unavailable", "reason": embedding_error, "vectors": 0}
+        anomaly_policy = {key: value for key, value in policy.items() if key not in similarity_policy}
+        anomalies = analyse_anomalies(records, similarity_groups=similarity["groups"],
+                                     now=now, cancel_check=cancel_check, **anomaly_policy)
+        for group in similarity["groups"]:
+            for review_id in group["review_ids"]:
+                contexts[review_id]["similarity_groups"].append({key: group[key] for key in (
+                    "group_id", "method", "size", "informational_only")})
+                contexts[review_id]["requires_semantic_review"] = (
+                    contexts[review_id]["requires_semantic_review"] or not group["informational_only"])
+        result = {"schema_version": "1", "mode": "observe", "policy_version": "review-observe-1",
+                  "review_signals": [contexts[rid] for rid in sorted(contexts)
+                                     if contexts[rid]["signals"] or contexts[rid]["similarity_groups"]],
+                  "semantic_review_candidates": sum(value["requires_semantic_review"] for value in contexts.values()),
+                  "similarity": similarity, "anomalies": anomalies,
+                  "runtime": {"screening_mode": self.screening_mode, "embedding_model": self.embedding_model,
+                              "context_interface": "assess" if callable(getattr(self.assessor, "assess", None)) else "callable"},
+                  "versions": {"signals": signal_version, "similarity": similarity_version, "anomalies": anomaly_version},
+                  "analysis_seconds": time.perf_counter() - started}
+        return result, texts, contexts
 
     def analyse(self, rows, branch, cancel_check=lambda: None, progress=lambda stage: None, now=None):
         now = now or datetime.now(timezone.utc)
@@ -233,12 +309,20 @@ class AnalysisEngine:
                 duplicates.append(rid)
             else:
                 unique[rid] = row
+        progress("review_patterns")
+        batch_analysis, canonical_texts, contexts = self._batch_analysis(unique, cancel_check, now)
         progress("screening")
         sentiments = Counter()
         for rid, row in unique.items():
             cancel_check()
-            text = normalized_text(row.get("content"))
-            assessed = self.assessor(text) if text else {"decision": "retained", "reasons": ["NO_TEXT"], "spans": []}
+            text = canonical_texts[rid]
+            assess_context = getattr(self.assessor, "assess", None)
+            if not text:
+                assessed = {"decision": "retained", "reasons": ["NO_TEXT"], "spans": []}
+            elif callable(assess_context):
+                assessed = assess_context(text, context=contexts[rid])
+            else:
+                assessed = self.assessor(text)
             if assessed["decision"] not in {"retained", "flagged", "uncertain"}:
                 raise ValueError("Invalid screening decision")
             if assessed["decision"] == "flagged" and not assessed["reasons"]:
@@ -335,4 +419,4 @@ class AnalysisEngine:
                 "review_period": {"start": min(dates).isoformat() if dates else None, "end": max(dates).isoformat() if dates else None},
                 "versions": {"pipeline": VERSION, "model": self.model_version, "dataset": dataset,
                              "config": "score_defaults_v1", "screening": self.screening_mode},
-                "analysis_seconds": time.perf_counter() - started}
+                "analysis_seconds": time.perf_counter() - started, "hybrid_analysis": batch_analysis}

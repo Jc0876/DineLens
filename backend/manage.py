@@ -6,6 +6,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .pipeline import configured_engine
+from .local_model import OllamaAssessor
+from .settings import Settings
 from .storage import Storage, WorkerLock, encode
 
 
@@ -24,11 +26,20 @@ def main(argv=None):
     analysis.add_argument("--store", required=True)
     analysis.add_argument("--city", required=True)
     analysis.add_argument("--output", type=Path, required=True)
+    analysis.add_argument("--embedding-model", help="Explicitly enable a local embedding model for batch similarity")
     args = parser.parse_args(argv)
     if args.command == "analyse":
         rows = [json.loads(line) for line in args.input.read_text(encoding="utf-8-sig").splitlines() if line.strip()]
         branch = {"source": args.source, "id": args.poi_id, "name": args.store, "city": args.city}
-        report = configured_engine().analyse(rows, branch)
+        settings = Settings()
+        engine = configured_engine(settings)
+        if args.embedding_model is not None:
+            model = args.embedding_model.strip()
+            if not model:
+                parser.error("--embedding-model must be nonempty")
+            engine.embedding_provider = OllamaAssessor(model, settings.llm_url, timeout=15).embed
+            engine.embedding_model = model
+        report = engine.analyse(rows, branch)
         report["source_mode"] = "file"
         report["generated_at"] = datetime.now(timezone.utc).isoformat()
         args.output.parent.mkdir(parents=True, exist_ok=True)

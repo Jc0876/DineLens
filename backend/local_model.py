@@ -31,6 +31,24 @@ class OllamaAssessor:
         self.model, self.base_url, self.timeout = model, base_url.rstrip("/"), timeout
         self.session = session or requests.Session()
 
+    def embed(self, texts):
+        """Batch embeddings for an explicitly selected embedding-capable model."""
+        if not isinstance(texts, list) or any(not isinstance(text, str) or not text.strip() for text in texts):
+            raise ValueError("Embedding input must be a list of nonempty texts")
+        if not texts:
+            return []
+        try:
+            response = self.session.post(self.base_url + "/api/embed", timeout=self.timeout, json={
+                "model": self.model, "input": texts, "truncate": False,
+            })
+            response.raise_for_status()
+            vectors = response.json()["embeddings"]
+            if not isinstance(vectors, list) or len(vectors) != len(texts):
+                raise ValueError("Embedding response size differs from input")
+            return vectors
+        except (requests.RequestException, KeyError, TypeError, ValueError) as exc:
+            raise RuntimeError("Local embedding model unavailable or returned invalid data") from exc
+
     def __call__(self, text):
         from .analysis import rule_assessment
         screening = rule_assessment(text)
