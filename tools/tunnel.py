@@ -360,6 +360,11 @@ def deploy_frontend(dry_run=False, message=None):
     for line in changes[:20]:
         print("   ", line)
 
+    diff = _git(["diff", "HEAD", "--stat", "--no-color"], repo)
+    if diff is not None and diff.stdout.strip():
+        print("diff 统计:")
+        print(diff.stdout.rstrip())
+
     if not changes and ahead == 0:
         print("没有需要部署的内容（工作区干净且已与远端同步）")
         return True

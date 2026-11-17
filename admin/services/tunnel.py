@@ -1,5 +1,11 @@
-"""Read-only tunnel/deploy adapters around the existing tools/tunnel.py."""
+"""Tunnel/deploy adapters around the existing tools/tunnel.py."""
 from __future__ import annotations
+
+import contextlib
+import io
+import threading
+
+_DEPLOY_LOCK = threading.Lock()
 
 
 def _core():
@@ -60,3 +66,28 @@ def deploy() -> dict:
                 "repo_dir": cfg.get("repo_dir", ""), "error": None}
     except Exception as exc:
         return {"pages_url": "", "branch": "", "repo_dir": "", "error": str(exc)}
+
+
+def _run_deploy(dry_run: bool, message: str | None = None) -> dict:
+    """Run the existing deploy command and capture its console output."""
+    if not _DEPLOY_LOCK.acquire(blocking=False):
+        return {"ok": False, "output": "已有部署操作正在进行，请等待完成。"}
+    try:
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            try:
+                ok = bool(_core().deploy_frontend(dry_run=dry_run, message=message))
+            except Exception as exc:
+                output.write(f"部署失败: {exc}\n")
+                ok = False
+        return {"ok": ok, "output": output.getvalue()}
+    finally:
+        _DEPLOY_LOCK.release()
+
+
+def deploy_preview() -> dict:
+    return _run_deploy(True)
+
+
+def deploy_run(message: str | None = None) -> dict:
+    return _run_deploy(False, message)

@@ -64,6 +64,19 @@
       </div>
     </section>
 
+    <section class="panel" id="deploy-panel">
+      <div class="panel-head">
+        <h2>前端部署</h2>
+        <span id="deploy-meta" class="hint"></span>
+      </div>
+      <p class="hint">先预览 git 状态与改动，确认后再提交并推送；Cloudflare Pages 会自动构建。</p>
+      <div class="actions">
+        <button id="deploy-preview" class="secondary" type="button">预览改动</button>
+        <button id="deploy-run" type="button">部署前端</button>
+      </div>
+      <pre id="deploy-output" class="result" hidden></pre>
+    </section>
+
     <section class="panel">
       <div class="panel-head">
         <h2>日志</h2>

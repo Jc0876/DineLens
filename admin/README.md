@@ -68,6 +68,7 @@ All endpoints require `X-Admin-Token` and are bound to the local panel:
 | GET | `/api/logs?source={backend,admin,tunnel}` | Tail a known log |
 | GET | `/api/job-errors` | Recent failed/needs_operator jobs |
 | POST | `/api/tunnel/test` | Public URL HTTP self-check |
+| POST | `/api/deploy` | Frontend deploy: `dry_run` preview or confirmed commit/push |
 
 No endpoint starts or stops the backend. The bridge uses the existing FastAPI,
 uvicorn and requests dependencies.
@@ -198,11 +199,12 @@ constructed, so the panel must not imply that changing it is hot.
 - Keep the rules-first routing; do not send clear retained/flagged reviews to
   the model just because a model exists.
 
-### 6. Frontend deploy
+### 6. Frontend deploy (implemented)
 
 - Run `tunnel.deploy_frontend(dry_run=True)` first and show the git status/diff.
 - Require explicit confirmation before commit/push.
 - Show the Pages URL and last commit; do not expose repository credentials.
+- The panel exposes `POST /api/deploy`; the UI shows the Pages URL, branch and last commit above the preview/deploy buttons.
 
 ### 7. Logs and observability
 

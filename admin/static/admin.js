@@ -213,6 +213,14 @@ function renderStatus(data) {
     ]
   ));
 
+  const deployMeta = $("deploy-meta");
+  if (deployMeta) {
+    const pages = data.pages || {};
+    const git = data.git || {};
+    deployMeta.textContent = "Pages " + (pages.url || "未配置") + " · " + (git.branch || "-") +
+      " @ " + (git.commit || "-") + (git.dirty ? " · 有未提交改动" : " · 工作区干净");
+  }
+
   $("last-refresh").textContent = "刷新 " + new Date().toLocaleTimeString();
 }
 
@@ -308,6 +316,33 @@ async function testTunnel() {
     await loadStatus();
   } catch (error) {
     toast(error.message, true);
+  }
+}
+
+async function runDeploy(dryRun) {
+  if (!dryRun && !confirm("将提交并推送当前改动，Cloudflare Pages 会自动发布。继续？")) return;
+  const preview = $("deploy-preview");
+  const run = $("deploy-run");
+  const out = $("deploy-output");
+  preview.disabled = true;
+  run.disabled = true;
+  out.hidden = false;
+  out.textContent = dryRun ? "正在读取 git 状态..." : "正在提交并推送...";
+  try {
+    const data = await api("/api/deploy", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ dry_run: dryRun }),
+    });
+    out.textContent = data.output || (data.ok ? "完成" : "失败");
+    toast(data.ok ? (dryRun ? "预览完成" : "已推送，Pages 构建中") : "部署失败", !data.ok);
+    await loadStatus();
+  } catch (error) {
+    out.textContent = error.message;
+    toast(error.message, true);
+  } finally {
+    preview.disabled = false;
+    run.disabled = false;
   }
 }
 
@@ -459,6 +494,8 @@ $("token-form").addEventListener("submit", async event => {
 
 $("llm-form").addEventListener("submit", saveSettings);
 $("test-llm").addEventListener("click", testLLM);
+$("deploy-preview").addEventListener("click", () => runDeploy(true));
+$("deploy-run").addEventListener("click", () => runDeploy(false));
 $("refresh").addEventListener("click", () => { loadStatus(); loadLogs(); loadJobErrors(); });
 $("refresh-errors").addEventListener("click", loadJobErrors);
 $("logout").addEventListener("click", () => {

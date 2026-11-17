@@ -31,6 +31,11 @@ class SettingsUpdate(BaseModel):
     llm_url: str | None = Field(default=None, max_length=500)
 
 
+class DeployRequest(BaseModel):
+    dry_run: StrictBool = False
+    message: str | None = Field(default=None, max_length=200)
+
+
 def require_admin(x_admin_token: str | None = Header(default=None)):
     expected = admin_token()
     if not expected:
@@ -108,6 +113,14 @@ def get_job_errors(_=Depends(require_admin)):
 def test_tunnel(_=Depends(require_admin)):
     try:
         return tunnel.test_public()
+    except Exception as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@app.post("/api/deploy")
+def deploy_frontend(payload: DeployRequest, _=Depends(require_admin)):
+    try:
+        return tunnel.deploy_preview() if payload.dry_run else tunnel.deploy_run(payload.message)
     except Exception as exc:
         raise HTTPException(502, str(exc)) from exc
 
