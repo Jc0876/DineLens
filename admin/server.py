@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import secrets
 from pathlib import Path
+from typing import Literal
 
 import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
@@ -34,6 +35,28 @@ class SettingsUpdate(BaseModel):
 class DeployRequest(BaseModel):
     dry_run: StrictBool = False
     message: str | None = Field(default=None, max_length=200)
+
+
+class TunnelProfileRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+
+
+class TunnelPortRequest(BaseModel):
+    port: int = Field(ge=1, le=65535)
+
+
+class TunnelActionRequest(BaseModel):
+    action: Literal["start", "stop", "restart"]
+
+
+class TunnelGuardRequest(BaseModel):
+    enabled: StrictBool
+
+
+class TunnelServiceRequest(BaseModel):
+    action: Literal["start", "stop"]
+    name: str | None = Field(default=None, max_length=100)
+    port: int | None = Field(default=None, ge=1, le=65535)
 
 
 def require_admin(x_admin_token: str | None = Header(default=None)):
@@ -123,6 +146,47 @@ def deploy_frontend(payload: DeployRequest, _=Depends(require_admin)):
         return tunnel.deploy_preview() if payload.dry_run else tunnel.deploy_run(payload.message)
     except Exception as exc:
         raise HTTPException(502, str(exc)) from exc
+
+
+@app.get("/api/tunnel/control")
+def tunnel_control(_=Depends(require_admin)):
+    return tunnel.control()
+
+
+@app.post("/api/tunnel/profile")
+def tunnel_profile(payload: TunnelProfileRequest, _=Depends(require_admin)):
+    return tunnel.use_profile(payload.name)
+
+
+@app.post("/api/tunnel/port")
+def tunnel_port(payload: TunnelPortRequest, _=Depends(require_admin)):
+    return tunnel.set_port(payload.port)
+
+
+@app.post("/api/tunnel/action", status_code=202)
+def tunnel_action(payload: TunnelActionRequest, _=Depends(require_admin)):
+    result = tunnel.start_action(payload.action)
+    if not result.get("started"):
+        raise HTTPException(409, result.get("error", "操作未启动"))
+    return result
+
+
+@app.get("/api/tunnel/action")
+def tunnel_action_state(_=Depends(require_admin)):
+    return tunnel.action_state()
+
+
+@app.post("/api/tunnel/guard")
+def tunnel_guard(payload: TunnelGuardRequest, _=Depends(require_admin)):
+    return tunnel.start_guard() if payload.enabled else tunnel.stop_guard()
+
+
+@app.post("/api/tunnel/service", status_code=202)
+def tunnel_service(payload: TunnelServiceRequest, _=Depends(require_admin)):
+    result = tunnel.start_action("service_" + payload.action, name=payload.name, port=payload.port)
+    if not result.get("started"):
+        raise HTTPException(409, result.get("error", "操作未启动"))
+    return result
 
 
 app.mount("/static", StaticFiles(directory=STATIC), name="static")

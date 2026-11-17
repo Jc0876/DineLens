@@ -8,6 +8,8 @@ let logAuto = true;
 let logPayload = null;
 let statusBusy = false;
 let logBusy = false;
+let tunnelControl = null;
+let tunnelActionTimer = null;
 
 function toast(text, error = false) {
   const node = $("toast");
@@ -346,6 +348,199 @@ async function runDeploy(dryRun) {
   }
 }
 
+function setTunnelBusy(busy) {
+  for (const id of ["tunnel-start", "tunnel-stop", "tunnel-restart", "tunnel-guard",
+    "tunnel-profile-use", "tunnel-service-start", "tunnel-service-stop", "tunnel-port-apply"]) {
+    const node = $(id);
+    if (node) node.disabled = busy;
+  }
+}
+
+function tunnelOption(select, items) {
+  const current = select.value;
+  select.replaceChildren();
+  for (const item of items) {
+    const option = document.createElement("option");
+    option.value = item.value;
+    option.textContent = item.label;
+    select.append(option);
+  }
+  if (current && [...select.options].some(option => option.value === current)) {
+    select.value = current;
+  }
+}
+
+function renderTunnelAction(state) {
+  const names = { start: "启动隧道", stop: "停止隧道", restart: "重启隧道",
+    service_start: "启动本地服务", service_stop: "停止本地服务" };
+  const label = $("tunnel-action-state");
+  if (state.running) {
+    label.textContent = (names[state.action] || "操作") + "中...";
+  } else if (state.action) {
+    label.textContent = (names[state.action] || "操作") + (state.ok ? "完成" : "失败");
+  } else {
+    label.textContent = "";
+  }
+  const out = $("tunnel-output");
+  if (state.output) {
+    out.hidden = false;
+    out.textContent = state.output;
+  }
+  setTunnelBusy(Boolean(state.running));
+}
+
+function renderTunnelControl(data) {
+  tunnelControl = data;
+  const profiles = data.profiles?.items || [];
+  const active = data.profiles?.active || "";
+  tunnelOption($("tunnel-profile"), profiles.map(profile => ({
+    value: profile.name,
+    label: profile.name + (profile.hostname ? " · " + profile.hostname : "") +
+      (profile.port ? " → " + profile.port : "") + (profile.name === active ? "（当前）" : ""),
+  })));
+  if (active) $("tunnel-profile").value = active;
+
+  const services = data.services?.items || [];
+  tunnelOption($("tunnel-service"), services.map(service => ({
+    value: service.name,
+    label: service.name + (service.listening ? " · 监听中" : " · 未监听"),
+  })));
+
+  const current = profiles.find(profile => profile.name === active);
+  if (current && document.activeElement !== $("tunnel-port")) {
+    $("tunnel-port").value = current.port ?? "";
+  }
+  const guard = data.guard || {};
+  $("tunnel-guard").textContent = guard.running ? "关闭守护" : "开启守护";
+  const meta = $("tunnel-control-meta");
+  meta.textContent = current
+    ? current.name + " → " + (current.hostname || "-") + " → localhost:" + (current.port || "-") +
+      (guard.running ? " · 守护中（已重连 " + (guard.restarts || 0) + " 次）" : "")
+    : "未配置隧道档案";
+  renderTunnelAction(data.action || {});
+}
+
+async function loadTunnelControl() {
+  if (!token) return;
+  try {
+    renderTunnelControl(await api("/api/tunnel/control"));
+  } catch (error) {
+    toast("读取隧道控制失败：" + error.message, true);
+  }
+}
+
+async function pollTunnelAction() {
+  clearTimeout(tunnelActionTimer);
+  try {
+    const state = await api("/api/tunnel/action");
+    renderTunnelAction(state);
+    if (state.running) {
+      tunnelActionTimer = setTimeout(pollTunnelAction, 1000);
+      return;
+    }
+    await loadTunnelControl();
+    await loadStatus();
+  } catch (error) {
+    toast("读取隧道操作状态失败：" + error.message, true);
+    setTunnelBusy(false);
+  }
+}
+
+async function startTunnelAction(action, prompt) {
+  if (prompt && !confirm(prompt)) return;
+  setTunnelBusy(true);
+  $("tunnel-output").hidden = true;
+  $("tunnel-output").textContent = "";
+  try {
+    await api("/api/tunnel/action", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action }),
+    });
+    await pollTunnelAction();
+  } catch (error) {
+    toast(error.message, true);
+    setTunnelBusy(false);
+  }
+}
+
+async function useTunnelProfile() {
+  const name = $("tunnel-profile").value;
+  if (!name) return;
+  if (!confirm("切换到档案 " + name + "？运行中的隧道需要重启后生效。")) return;
+  try {
+    const data = await api("/api/tunnel/profile", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+    });
+    toast(data.output || (data.ok ? "档案已切换" : "切换失败"), !data.ok);
+    await loadTunnelControl();
+    await loadStatus();
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function applyTunnelPort() {
+  const port = Number($("tunnel-port").value);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    toast("端口必须是 1-65535 的整数", true);
+    return;
+  }
+  if (!confirm("把当前档案指向 localhost:" + port + "？")) return;
+  try {
+    const data = await api("/api/tunnel/port", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ port }),
+    });
+    toast(data.output || (data.ok ? "端口已更新" : "端口更新失败"), !data.ok);
+    await loadTunnelControl();
+    await loadStatus();
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function tunnelServiceAction(action) {
+  const name = $("tunnel-service").value;
+  if (!name) return;
+  if (action === "stop" && !confirm("停止本地服务 " + name + "？")) return;
+  setTunnelBusy(true);
+  try {
+    await api("/api/tunnel/service", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action, name }),
+    });
+    await pollTunnelAction();
+  } catch (error) {
+    toast(error.message, true);
+    setTunnelBusy(false);
+  }
+}
+
+async function toggleTunnelGuard() {
+  const enabled = !(tunnelControl?.guard?.running);
+  if (!enabled && !confirm("关闭守护后隧道掉线不会自动重连。继续？")) return;
+  setTunnelBusy(true);
+  try {
+    await api("/api/tunnel/guard", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled }),
+    });
+    toast(enabled ? "守护已开启" : "守护已关闭");
+    await loadTunnelControl();
+    await loadStatus();
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    setTunnelBusy(false);
+  }
+}
+
 async function loadJobErrors() {
   try {
     const data = await api("/api/job-errors");
@@ -474,7 +669,8 @@ async function start() {
   }
   $("token-modal").hidden = true;
   $("logout").hidden = false;
-  await Promise.allSettled([loadStatus(), loadSettings(), loadModels(), loadLogs(), loadJobErrors()]);
+  await Promise.allSettled([loadStatus(), loadSettings(), loadModels(), loadLogs(), loadJobErrors(),
+    loadTunnelControl()]);
   if (!token) {
     $("logout").hidden = true;
     return;
@@ -496,7 +692,15 @@ $("llm-form").addEventListener("submit", saveSettings);
 $("test-llm").addEventListener("click", testLLM);
 $("deploy-preview").addEventListener("click", () => runDeploy(true));
 $("deploy-run").addEventListener("click", () => runDeploy(false));
-$("refresh").addEventListener("click", () => { loadStatus(); loadLogs(); loadJobErrors(); });
+$("tunnel-start").addEventListener("click", () => startTunnelAction("start"));
+$("tunnel-stop").addEventListener("click", () => startTunnelAction("stop", "停止正在运行的隧道？"));
+$("tunnel-restart").addEventListener("click", () => startTunnelAction("restart", "重启隧道会短暂中断公网访问。继续？"));
+$("tunnel-guard").addEventListener("click", toggleTunnelGuard);
+$("tunnel-profile-use").addEventListener("click", useTunnelProfile);
+$("tunnel-service-start").addEventListener("click", () => tunnelServiceAction("start"));
+$("tunnel-service-stop").addEventListener("click", () => tunnelServiceAction("stop"));
+$("tunnel-port-apply").addEventListener("click", applyTunnelPort);
+$("refresh").addEventListener("click", () => { loadStatus(); loadLogs(); loadJobErrors(); loadTunnelControl(); });
 $("refresh-errors").addEventListener("click", loadJobErrors);
 $("logout").addEventListener("click", () => {
   clearTimers();
@@ -529,6 +733,7 @@ $("log-download").addEventListener("click", downloadLog);
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) {
     loadStatus();
+    loadTunnelControl();
     if (logAuto) loadLogs();
   }
 });

@@ -3,8 +3,8 @@
 Local-only dashboard for the backend, local web UI, Cloudflare Tunnel, Pages, LLM and logs.
 
 It is intentionally **not** mounted on the public backend. It listens on
-`127.0.0.1:8765` only. Tunnel start/stop and backend process control are not part
-of Phase 1.
+`127.0.0.1:8765` only. Tunnel start/stop and frontend deploy controls are local;
+backend process control is not part of this phase.
 
 ## Start
 
@@ -39,6 +39,7 @@ Manual start:
 - Backend: online/version, worker, queue, job counts
 - Local web: `/web/analysis.html` reachability and latency
 - Cloudflare Tunnel: cloudflared, profile, PID, local port, listening, public URL
+- Tunnel controls: start/stop/restart, guard mode, profile switch, local service and port
 - Cloudflare Pages: configured URL and HTTP status
 - LLM: enabled/model, Ollama online, model present/loaded
 - SQLite: schema version, size, job counts, recent failed/needs_operator jobs
@@ -68,6 +69,13 @@ All endpoints require `X-Admin-Token` and are bound to the local panel:
 | GET | `/api/logs?source={backend,admin,tunnel}` | Tail a known log |
 | GET | `/api/job-errors` | Recent failed/needs_operator jobs |
 | POST | `/api/tunnel/test` | Public URL HTTP self-check |
+| GET | `/api/tunnel/control` | Profiles, local services, guard and action state |
+| POST | `/api/tunnel/profile` | Switch the active profile |
+| POST | `/api/tunnel/port` | Point the active profile at a local port |
+| POST | `/api/tunnel/action` | Start/stop/restart the tunnel in a background thread |
+| GET | `/api/tunnel/action` | Current tunnel action state and captured output |
+| POST | `/api/tunnel/guard` | Enable or disable the guard loop |
+| POST | `/api/tunnel/service` | Start or stop a local service |
 | POST | `/api/deploy` | Frontend deploy: `dry_run` preview or confirmed commit/push |
 
 No endpoint starts or stops the backend. The bridge uses the existing FastAPI,
@@ -156,7 +164,7 @@ A simpler intermediate option is a `stop_backend.bat` / `restart_backend.bat`
 pair that sends Ctrl+C to the console owning the process. It is less polished
 but avoids building a supervisor.
 
-### 2. Tunnel controls
+### 2. Tunnel controls (implemented)
 
 Reuse `tools/tunnel.py` rather than the Tkinter layer:
 
@@ -166,6 +174,8 @@ Reuse `tools/tunnel.py` rather than the Tkinter layer:
 - run long operations in background threads and expose a transition state;
 - require confirmation for stop/restart and never return Cloudflare
   credentials or `tunnels.json` contents.
+- The panel exposes `/api/tunnel/*`; profile and service lists omit
+  `credentials_file` and `start_cmd`.
 
 ### 3. Job operations
 

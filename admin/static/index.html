@@ -77,6 +77,39 @@
       <pre id="deploy-output" class="result" hidden></pre>
     </section>
 
+    <section class="panel" id="tunnel-panel">
+      <div class="panel-head">
+        <h2>隧道控制</h2>
+        <span id="tunnel-control-meta" class="hint"></span>
+      </div>
+      <p class="hint">启停、重启和守护会操作本机 cloudflared；停止和重启需要确认。</p>
+      <div class="actions">
+        <label class="inline">档案
+          <select id="tunnel-profile"></select>
+        </label>
+        <button id="tunnel-profile-use" class="secondary" type="button">切换档案</button>
+      </div>
+      <div class="actions">
+        <button id="tunnel-start" type="button">启动隧道</button>
+        <button id="tunnel-stop" class="secondary" type="button">停止</button>
+        <button id="tunnel-restart" class="secondary" type="button">重启</button>
+        <button id="tunnel-guard" class="secondary" type="button">开启守护</button>
+      </div>
+      <div class="actions">
+        <label class="inline">本地服务
+          <select id="tunnel-service"></select>
+        </label>
+        <button id="tunnel-service-start" class="secondary" type="button">启动服务</button>
+        <button id="tunnel-service-stop" class="secondary" type="button">停止服务</button>
+        <label class="inline">端口
+          <input id="tunnel-port" type="number" min="1" max="65535" step="1">
+        </label>
+        <button id="tunnel-port-apply" class="secondary" type="button">应用端口</button>
+      </div>
+      <p id="tunnel-action-state" class="hint"></p>
+      <pre id="tunnel-output" class="result" hidden></pre>
+    </section>
+
     <section class="panel">
       <div class="panel-head">
         <h2>日志</h2>

@@ -1,4 +1,5 @@
 import os
+import time
 import unittest
 from unittest.mock import patch
 
@@ -31,3 +32,53 @@ class AdminPanelTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response.json(), {"ok": True, "output": ""})
                 core.return_value.deploy_frontend.assert_called_once_with(dry_run=True, message=None)
+
+    def test_tunnel_control_requires_token_and_hides_secrets(self):
+        class FakeCore:
+            def load_profile_db(self):
+                return {"active": "main", "profiles": {
+                    "main": {"hostname": "app.example.com", "port": 8000,
+                             "tunnel": "tunnel-id", "credentials_file": "secret.json"}}}
+
+            def load_services(self):
+                return [{"name": "web", "port": 8000, "start_cmd": "secret command"}]
+
+            def port_listening(self, port):
+                return port == 8000
+
+        with patch.dict(os.environ, {"DINELENS_ADMIN_TOKEN": "test-admin"}, clear=False):
+            client = TestClient(app)
+            self.assertEqual(client.get("/api/tunnel/control").status_code, 403)
+            with patch("admin.services.tunnel._core", return_value=FakeCore()):
+                response = client.get("/api/tunnel/control",
+                                      headers={"X-Admin-Token": "test-admin"})
+                self.assertEqual(response.status_code, 200)
+                data = response.json()
+                self.assertEqual(data["profiles"]["active"], "main")
+                self.assertEqual(data["services"]["items"][0]["listening"], True)
+                self.assertNotIn("secret", str(data))
+
+    def test_tunnel_action_runs_in_background_and_reports_output(self):
+        class FakeCore:
+            def start_tunnel(self, silent=False):
+                print("started from test")
+                return True
+
+            def tunnel_running(self):
+                return False
+
+        with patch.dict(os.environ, {"DINELENS_ADMIN_TOKEN": "test-admin"}, clear=False):
+            client = TestClient(app)
+            with patch("admin.services.tunnel._core", return_value=FakeCore()):
+                response = client.post("/api/tunnel/action", json={"action": "start"},
+                                       headers={"X-Admin-Token": "test-admin"})
+                self.assertEqual(response.status_code, 202)
+                for _ in range(50):
+                    state = client.get("/api/tunnel/action",
+                                       headers={"X-Admin-Token": "test-admin"}).json()
+                    if not state["running"]:
+                        break
+                    time.sleep(0.02)
+                self.assertFalse(state["running"])
+                self.assertTrue(state["ok"])
+                self.assertIn("started from test", state["output"])

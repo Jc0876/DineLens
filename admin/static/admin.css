@@ -121,6 +121,8 @@ input:focus, select:focus { outline: 2px solid rgba(25, 125, 120, .25); border-c
 .switch-row { display: flex; align-items: center; gap: 10px; margin: 4px 0 14px; font-weight: 600; }
 .switch-row input { width: 18px; height: 18px; accent-color: var(--teal); }
 .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
+.inline { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
+.inline select, .inline input { width: auto; min-width: 150px; }
 .result {
   background: #0f2530; color: #d8eae5; border-radius: 10px;
   padding: 12px 14px; font: 12px/1.6 Consolas, "Courier New", monospace;
