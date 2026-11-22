@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DineLens 分析与进度恢复</title>
+  <link rel="stylesheet" href="../reports.css">
+  <script src="recovery-client.js" defer></script>
+  <script src="recovery.js" defer></script>
+</head>
+<body>
+<main>
+  <nav><a href="../index.html">DineLens</a><a href="../analysis.html">历史与通知</a><a href="../jobs-demo.html">任务列表</a></nav>
+  <h1>餐厅评论分析</h1>
+  <p>搜索并确认分店后开始分析。连接中断时，可继续查询原任务进度。</p>
+  <form id="search-form">
+    <label>餐厅名称<input id="restaurant" required maxlength="200" autocomplete="off"></label>
+    <label>城市<input id="city" required maxlength="100" autocomplete="address-level2"></label>
+    <label>评论来源<select id="source"><option value="amap">高德地图</option><option value="baidu">百度地图</option></select></label>
+    <label>城市代码<input id="city-code" inputmode="numeric" pattern="[0-9]{1,8}" placeholder="百度浏览器搜索时填写"></label>
+    <button id="search-button">搜索分店</button>
+  </form>
+  <p id="message" role="status" aria-live="polite">输入餐厅名称和城市，核对地址后确认分店。</p>
+  <button id="retry-start" type="button" class="secondary" hidden>确认原提交结果</button>
+  <section id="candidates" aria-label="候选分店"></section>
+  <section id="task" hidden>
+    <h2>当前任务</h2>
+    <p id="task-state" role="status" aria-live="polite"></p>
+    <p id="task-message" role="status" aria-live="polite"></p>
+    <div class="actions">
+      <button id="resume" type="button" class="secondary" hidden>恢复查询进度</button>
+      <button id="cancel" type="button" hidden>取消任务</button>
+      <a id="report-link" hidden>打开报告</a>
+    </div>
+  </section>
+</main>
+</body>
+</html>
