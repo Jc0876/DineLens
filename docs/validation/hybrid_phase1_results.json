@@ -1,0 +1,528 @@
+{
+  "generated_at_utc": "2026-11-16T03:19:11.227277+00:00",
+  "branch": "feature/yangyi",
+  "base_commit": "912da2fa582f0a327e1acc4c3265d17a8b7d4c2a",
+  "mode": "observe",
+  "code_sha256": {
+    "backend/analysis.py": "66d6475d5e91947af82cedd1f81a3386f1a22cd8e6c7a0971afd7bba282a9b3d",
+    "backend/local_model.py": "d6940f4c7ce8136bb1a7071704c58110f260b9c961861551d58c5f47569c832a",
+    "backend/manage.py": "d3ea72090fae4dbb28d24966872f943b7fbec7516fa5c1f7b964802d8b8a4bc1",
+    "backend/review_signals.py": "45e4cffad2737e8a2ba7076f6b60d15b2fd40d8cd91743b7703b8838e175cb62",
+    "backend/review_similarity.py": "e7f7ab3326df6e088dcad7014646d5cd599f463f933dfb8ee75cd2c0cbbe6648",
+    "backend/review_anomalies.py": "5e8c127870de4f36aa63ea735571435626411975a7452de908e64a18e9aee01c",
+    "backend/test_review_signals.py": "39b25362289c502cb8958521d86043a393993af1fb1da98773c2af6eab6842c7",
+    "backend/test_review_similarity.py": "ab6d7be467b9c6667442531ca110d57da720d93bb8654edc9762549bb7dc2b44",
+    "backend/test_review_anomalies.py": "53c3f2726b5828e10c1dfffbc36662ca6a6c007d02da56c2585b20c7d349089e",
+    "backend/test_hybrid_contracts.py": "d6a81d4f7f4274bcdd004c179dcfee6ede1905b20c39a9cc21200fa3f921837b"
+  },
+  "environment": {
+    "python": "3.12.14",
+    "platform": "Windows-11-10.0.26200-SP0",
+    "model_url": "http://127.0.0.1:11435",
+    "models": [
+      {
+        "name": "bge-m3:latest",
+        "digest": "7907646426070047a77226ac3e684fbbe8410524f7b4a74d02837e43f2146bab",
+        "size": 1157672605,
+        "details": {
+          "parent_model": "",
+          "format": "gguf",
+          "family": "bert",
+          "families": [
+            "bert"
+          ],
+          "parameter_size": "566.70M",
+          "quantization_level": "F16",
+          "context_length": 8192,
+          "embedding_length": 1024,
+          "runner": "ggml"
+        },
+        "capabilities": [
+          "embedding"
+        ]
+      },
+      {
+        "name": "qwen2.5:3b",
+        "digest": "357c53fb659c5076de1d65ccb0b397446227b71a42be9d1603d46168015c9e4b",
+        "size": 1929912432,
+        "details": {
+          "parent_model": "",
+          "format": "gguf",
+          "family": "qwen2",
+          "families": [
+            "qwen2"
+          ],
+          "parameter_size": "3.1B",
+          "quantization_level": "Q4_K_M",
+          "context_length": 32768,
+          "embedding_length": 2048,
+          "runner": "ggml"
+        },
+        "capabilities": [
+          "completion",
+          "tools"
+        ]
+      }
+    ],
+    "ollama_version": "0.40.16"
+  },
+  "tests": {
+    "passed": 95,
+    "subtests_passed": 10,
+    "junit_reported_tests": 105,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "seconds": 14.679,
+    "upstream_warning": "Starlette TestClient httpx deprecation",
+    "cases": [
+      {
+        "class": "backend.test_admin.AdminPanelTests",
+        "name": "test_index_and_log_auth"
+      },
+      {
+        "class": "backend.test_analysis.AnalysisTests",
+        "name": "test_bad_model_evidence_and_cancellation"
+      },
+      {
+        "class": "backend.test_analysis.AnalysisTests",
+        "name": "test_hybrid_falls_back_and_opens_circuit"
+      },
+      {
+        "class": "backend.test_analysis.AnalysisTests",
+        "name": "test_hybrid_marks_uncertain_review_flagged"
+      },
+      {
+        "class": "backend.test_analysis.AnalysisTests",
+        "name": "test_hybrid_uses_llm_only_for_uncertain"
+      },
+      {
+        "class": "backend.test_analysis.AnalysisTests",
+        "name": "test_missing_and_invalid_ratings"
+      },
+      {
+        "class": "backend.test_analysis.AnalysisTests",
+        "name": "test_mixed_aspects_quotes_and_counts"
+      },
+      {
+        "class": "backend.test_analysis.AnalysisTests",
+        "name": "test_negation_and_legitimate_complaint"
+      },
+      {
+        "class": "backend.test_analysis.AnalysisTests",
+        "name": "test_ollama_adapter_validates_schema"
+      },
+      {
+        "class": "backend.test_analysis.AnalysisTests",
+        "name": "test_ollama_restores_long_source_quote_from_short_index"
+      },
+      {
+        "class": "backend.test_analysis.AnalysisTests",
+        "name": "test_ollama_retries_invalid_evidence_once"
+      },
+      {
+        "class": "backend.test_analysis.AnalysisTests",
+        "name": "test_ollama_screens_uncertain_review"
+      },
+      {
+        "class": "backend.test_analysis.AnalysisTests",
+        "name": "test_ollama_uses_conservative_screening_and_preserves_complaints"
+      },
+      {
+        "class": "backend.test_analysis.AnalysisTests",
+        "name": "test_rule_uncertain_cases"
+      },
+      {
+        "class": "backend.test_analysis.AnalysisTests",
+        "name": "test_score_boundaries"
+      },
+      {
+        "class": "backend.test_analysis.AnalysisTests",
+        "name": "test_settings_round_trip"
+      },
+      {
+        "class": "backend.test_analysis.AnalysisTests",
+        "name": "test_shrinkage_examples_and_time_decay"
+      },
+      {
+        "class": "backend.test_analysis.AnalysisTests",
+        "name": "test_suspicious_promotion_is_routed_to_llm"
+      },
+      {
+        "class": "backend.test_analysis.AnalysisTests",
+        "name": "test_uncertain_is_excluded_without_llm"
+      },
+      {
+        "class": "backend.test_analysis.AnalysisTests",
+        "name": "test_unknown_scale_and_empty_input"
+      },
+      {
+        "class": "backend.test_browser.BrowserTests",
+        "name": "test_search_report_share_revoke_and_delete"
+      },
+      {
+        "class": "backend.test_cancel.QueuedCancelTests",
+        "name": "test_cancel_before_worker_starts"
+      },
+      {
+        "class": "backend.test_cancel.QueuedCancelTests",
+        "name": "test_cancel_queued_job_behind_running_job"
+      },
+      {
+        "class": "backend.test_cancel.RunningCancelTests",
+        "name": "test_cancel_after_done_is_rejected"
+      },
+      {
+        "class": "backend.test_cancel.RunningCancelTests",
+        "name": "test_cancel_while_analysing"
+      },
+      {
+        "class": "backend.test_cancel.RunningCancelTests",
+        "name": "test_cancel_while_collecting"
+      },
+      {
+        "class": "backend.test_cancel.RunningCancelTests",
+        "name": "test_unknown_job"
+      },
+      {
+        "class": "backend.test_evaluate.EvaluationTests",
+        "name": "test_configured_engine_sampling_and_zero_timing"
+      },
+      {
+        "class": "backend.test_evaluate.EvaluationTests",
+        "name": "test_model_failure_remains_visible_in_metrics"
+      },
+      {
+        "class": "backend.test_evaluate.EvaluationTests",
+        "name": "test_unclassified_predictions_count_as_misses"
+      },
+      {
+        "class": "backend.test_hybrid_contracts.HybridContractTests",
+        "name": "test_callable_and_optional_context_interface"
+      },
+      {
+        "class": "backend.test_hybrid_contracts.HybridContractTests",
+        "name": "test_embedding_failure_and_cancellation"
+      },
+      {
+        "class": "backend.test_hybrid_contracts.HybridContractTests",
+        "name": "test_embedding_http_adapter_and_cli_entry_point"
+      },
+      {
+        "class": "backend.test_hybrid_contracts.HybridContractTests",
+        "name": "test_embedding_http_adapter_handles_invalid_inputs_and_responses"
+      },
+      {
+        "class": "backend.test_hybrid_contracts.HybridContractTests",
+        "name": "test_invalid_policy_is_rejected_before_provider_work"
+      },
+      {
+        "class": "backend.test_hybrid_contracts.HybridContractTests",
+        "name": "test_observation_metadata_uses_same_unique_branch_population"
+      },
+      {
+        "class": "backend.test_hybrid_contracts.HybridContractTests",
+        "name": "test_private_api_storage_and_public_share_contract"
+      },
+      {
+        "class": "backend.test_hybrid_contracts.HybridContractTests",
+        "name": "test_provider_batches_once_and_keeps_vectors_private"
+      },
+      {
+        "class": "backend.test_hybrid_contracts.HybridContractTests",
+        "name": "test_real_embedding_provider"
+      },
+      {
+        "class": "backend.test_hybrid_contracts.HybridContractTests",
+        "name": "test_settings_snapshot_and_pipeline_task_switch"
+      },
+      {
+        "class": "backend.test_integration.IntegrationTests",
+        "name": "test_completed_report_survives_restart"
+      },
+      {
+        "class": "backend.test_integration.IntegrationTests",
+        "name": "test_csrf_origin_and_validation"
+      },
+      {
+        "class": "backend.test_integration.IntegrationTests",
+        "name": "test_exclusive_worker_and_unconfigured_branch"
+      },
+      {
+        "class": "backend.test_integration.IntegrationTests",
+        "name": "test_full_flow_ownership_sharing_and_deletion"
+      },
+      {
+        "class": "backend.test_integration.IntegrationTests",
+        "name": "test_idempotency_and_read_only_polling"
+      },
+      {
+        "class": "backend.test_integration.IntegrationTests",
+        "name": "test_model_failure_produces_no_report_or_history"
+      },
+      {
+        "class": "backend.test_integration.IntegrationTests",
+        "name": "test_notification_api_ownership_csrf_and_read_state"
+      },
+      {
+        "class": "backend.test_integration.IntegrationTests",
+        "name": "test_pipeline_cancellation_discards_report"
+      },
+      {
+        "class": "backend.test_integration.IntegrationTests",
+        "name": "test_recover_collected_checkpoint"
+      },
+      {
+        "class": "backend.test_integration.IntegrationTests",
+        "name": "test_rules_only_uncertain_review_is_excluded"
+      },
+      {
+        "class": "backend.test_integration.IntegrationTests",
+        "name": "test_settings_endpoint_requires_admin_and_persists"
+      },
+      {
+        "class": "backend.test_integration.IntegrationTests",
+        "name": "test_status_endpoint_reports_worker"
+      },
+      {
+        "class": "backend.test_local_model_live.LocalModelLiveTests",
+        "name": "test_real_aspects_quotes_and_legitimate_complaints"
+      },
+      {
+        "class": "backend.test_manage.ManageTests",
+        "name": "test_jsonl_cli"
+      },
+      {
+        "class": "backend.test_manage.ManageTests",
+        "name": "test_migrate_reports_actual_schema_version"
+      },
+      {
+        "class": "backend.test_manage.ManageTests",
+        "name": "test_operational_retry"
+      },
+      {
+        "class": "backend.test_pipeline.PipelineTests",
+        "name": "test_amap_login_redirect_keeps_browser_for_operator"
+      },
+      {
+        "class": "backend.test_pipeline.PipelineTests",
+        "name": "test_amap_search_fallback_keeps_challenge_handling"
+      },
+      {
+        "class": "backend.test_pipeline.PipelineTests",
+        "name": "test_amap_search_fallback_preserves_existing_candidates"
+      },
+      {
+        "class": "backend.test_pipeline.PipelineTests",
+        "name": "test_analysis_phase_cancel_and_done_conflict"
+      },
+      {
+        "class": "backend.test_pipeline.PipelineTests",
+        "name": "test_cancel_wins_over_inflight_model_failure"
+      },
+      {
+        "class": "backend.test_pipeline.PipelineTests",
+        "name": "test_existing_fetcher_receives_cancellation_callback"
+      },
+      {
+        "class": "backend.test_pipeline.PipelineTests",
+        "name": "test_fetcher_cancel_happens_before_browser_launch"
+      },
+      {
+        "class": "backend.test_review_anomalies.ReviewAnomalyTests",
+        "name": "test_cancellation"
+      },
+      {
+        "class": "backend.test_review_anomalies.ReviewAnomalyTests",
+        "name": "test_concentrated_batch_has_descriptive_counts_and_coverage"
+      },
+      {
+        "class": "backend.test_review_anomalies.ReviewAnomalyTests",
+        "name": "test_confirmed_publish_coverage_and_holiday_activity"
+      },
+      {
+        "class": "backend.test_review_anomalies.ReviewAnomalyTests",
+        "name": "test_dates_missing_invalid_future_and_known_offset"
+      },
+      {
+        "class": "backend.test_review_anomalies.ReviewAnomalyTests",
+        "name": "test_raw_ids_support_dict_json_and_missing_values"
+      },
+      {
+        "class": "backend.test_review_anomalies.ReviewAnomalyTests",
+        "name": "test_rolling_windows_and_group_intersections"
+      },
+      {
+        "class": "backend.test_review_anomalies.ReviewAnomalyTests",
+        "name": "test_scope_parameters_and_group_references"
+      },
+      {
+        "class": "backend.test_review_anomalies.ReviewAnomalyTests",
+        "name": "test_valid_rating_population_and_empty_statistics"
+      },
+      {
+        "class": "backend.test_review_signals.ReviewSignalTests",
+        "name": "test_disclosure_and_general_invitation_are_separate"
+      },
+      {
+        "class": "backend.test_review_signals.ReviewSignalTests",
+        "name": "test_empty_text_and_repeated_calls"
+      },
+      {
+        "class": "backend.test_review_signals.ReviewSignalTests",
+        "name": "test_normal_payment_and_positive_review_have_no_offer"
+      },
+      {
+        "class": "backend.test_review_signals.ReviewSignalTests",
+        "name": "test_obfuscated_offer_has_literal_evidence_offsets"
+      },
+      {
+        "class": "backend.test_review_signals.ReviewSignalTests",
+        "name": "test_reported_offer_preserves_its_stance"
+      },
+      {
+        "class": "backend.test_review_signals.ReviewSignalTests",
+        "name": "test_sentence_boundaries_do_not_join_unrelated_offers"
+      },
+      {
+        "class": "backend.test_review_signals.ReviewSignalTests",
+        "name": "test_sentiment_review_candidates"
+      },
+      {
+        "class": "backend.test_review_similarity.ReviewSimilarityTests",
+        "name": "test_cancellation_propagates"
+      },
+      {
+        "class": "backend.test_review_similarity.ReviewSimilarityTests",
+        "name": "test_empty_and_pairwise_limit"
+      },
+      {
+        "class": "backend.test_review_similarity.ReviewSimilarityTests",
+        "name": "test_exact_matches_are_distinct_reviews_and_short_matches_informational"
+      },
+      {
+        "class": "backend.test_review_similarity.ReviewSimilarityTests",
+        "name": "test_invalid_and_partial_vectors_preserve_lexical_detection"
+      },
+      {
+        "class": "backend.test_review_similarity.ReviewSimilarityTests",
+        "name": "test_lexical_candidate_is_deterministic"
+      },
+      {
+        "class": "backend.test_review_similarity.ReviewSimilarityTests",
+        "name": "test_opposite_sentiment_is_not_merged_by_embedding"
+      },
+      {
+        "class": "backend.test_review_similarity.ReviewSimilarityTests",
+        "name": "test_scope_identity_and_parameter_validation"
+      },
+      {
+        "class": "backend.test_review_similarity.ReviewSimilarityTests",
+        "name": "test_semantic_paraphrase_and_no_transitive_chain"
+      },
+      {
+        "class": "backend.test_storage.StorageTests",
+        "name": "test_atomic_rollback"
+      },
+      {
+        "class": "backend.test_storage.StorageTests",
+        "name": "test_bad_evidence_rejected_before_write"
+      },
+      {
+        "class": "backend.test_storage.StorageTests",
+        "name": "test_existing_v1_database_migrates_without_losing_reports"
+      },
+      {
+        "class": "backend.test_storage.StorageTests",
+        "name": "test_migration_replay_and_unique_completion"
+      },
+      {
+        "class": "backend.test_storage.StorageTests",
+        "name": "test_notification_concurrent_polling_and_pagination"
+      },
+      {
+        "class": "backend.test_storage.StorageTests",
+        "name": "test_notification_failure_does_not_rollback_report_and_retry_is_unique"
+      },
+      {
+        "class": "backend.test_storage.StorageTests",
+        "name": "test_notifications_persist_read_state_and_disappear_with_report"
+      },
+      {
+        "class": "backend.test_storage.StorageTests",
+        "name": "test_retention_and_checkpoint_expiry"
+      },
+      {
+        "class": "backend.test_storage.StorageTests",
+        "name": "test_revoke_and_delete"
+      }
+    ]
+  },
+  "saved_source_batch": {
+    "provenance": "previous_collection_checkpoint_not_new_live_collection",
+    "source": "amap",
+    "poi_id": "B023B09325",
+    "input_sha256": "bfcbfe8d332dcbc0033c70c03f93954a0e239c7f264465f04d078dccceca155a",
+    "counts": {
+      "received": 200,
+      "unique": 199,
+      "duplicates": 1,
+      "rejected": 0,
+      "retained": 156,
+      "flagged": 0,
+      "uncertain": 43,
+      "text_eligible": 156,
+      "rating_eligible": 102
+    },
+    "observation_population": 199,
+    "valid_ratings_before_screening": 130,
+    "semantic_vectors": {
+      "status": "available",
+      "reason": null,
+      "vectors": 193,
+      "dimension": 1024
+    },
+    "similarity_groups": [
+      {
+        "method": "semantic_embedding",
+        "size": 2,
+        "min_similarity": 0.916669,
+        "informational_only": false
+      },
+      {
+        "method": "semantic_embedding",
+        "size": 3,
+        "min_similarity": 0.902833,
+        "informational_only": false
+      },
+      {
+        "method": "semantic_embedding",
+        "size": 2,
+        "min_similarity": 0.928209,
+        "informational_only": false
+      }
+    ],
+    "semantic_review_candidates": 11,
+    "author_coverage": {
+      "known_author_reviews": 198,
+      "distinct_source_author_ids": 196,
+      "repeated_author_ids": 1,
+      "reviews_with_repeated_author": 3,
+      "identity_scope": "source_provided_ids_within_batch"
+    },
+    "temporal_status": "limited",
+    "temporal_limitations": [
+      "SAMPLED_INPUT_WITH_UNKNOWN_COVERAGE",
+      "PUBLISH_TIME_SEMANTICS_UNCONFIRMED",
+      "TIMEZONE_ASSUMED_UTC"
+    ],
+    "analysis_seconds_one_run": 3.1914887000002636,
+    "batch_seconds_one_run": 2.9702187000002596
+  },
+  "quality_evaluation": {
+    "status": "awaiting_independent_business_labels",
+    "thresholds": "development_candidates",
+    "model_smoke_tests": "synthetic_cases_separate_from_business_quality"
+  },
+  "shared_interface_source_diff": []
+}
