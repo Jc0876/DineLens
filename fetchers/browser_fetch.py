@@ -47,6 +47,7 @@ REVIEW_COLUMNS = [
     "url",
     "raw",
 ]
+DEFAULT_VIEWPORT = {"width": 1366, "height": 900}
 
 AMAP_HOME = "https://www.amap.com/"
 AMAP_DETAIL_URL = "https://www.amap.com/detail/{poi_id}"
@@ -66,6 +67,10 @@ BAIDU_SEARCH_URL = (
     "https://map.baidu.com/?qt=s&wd={kw}&c={city}&rn=10&ie=utf-8&oue=1&res=api&newmap=1"
 )
 BAIDU_INFO_URL = "https://map.baidu.com/?qt=inf&uid={uid}&ie=utf-8&oue=1&res=api&newmap=1"
+BAIDU_UGCAPI_URL = (
+    "https://ugcapi.baidu.com/richindex/2/comment"
+    "?uid={uid}&pageIndex={page}&pageCount=10&sortType=0"
+)
 BAIDU_UGC_URLS = [
     "https://map.baidu.com/?qt=ugc&uid={uid}&pageno={page}&pn=10&ie=utf-8&oue=1&res=api&newmap=1",
     "https://map.baidu.com/?qt=poi_ugc&uid={uid}&pageno={page}&pn=10&ie=utf-8&oue=1&res=api&newmap=1",
@@ -169,7 +174,7 @@ def _risk_help(headed, out_dir, page=None):
 
 
 class BrowserSession:
-    def __init__(self, headed=False, profile_dir=None, channel="auto"):
+    def __init__(self, headed=False, profile_dir=None, channel="auto", viewport=None):
         try:
             from playwright.sync_api import sync_playwright
         except ImportError as exc:
@@ -179,6 +184,7 @@ class BrowserSession:
                 "  python -m playwright install chromium"
             ) from exc
         self._pw = sync_playwright().start()
+        self.viewport = dict(viewport or DEFAULT_VIEWPORT)
         if channel in (None, "", "auto"):
             candidates = ["msedge", "chrome", None]
         elif channel == "chromium":
@@ -199,7 +205,7 @@ class BrowserSession:
                         channel=candidate,
                         locale="zh-CN",
                         user_agent=UA,
-                        viewport={"width": 1366, "height": 900},
+                        viewport=self.viewport,
                         args=launch_args,
                         ignore_default_args=["--enable-automation"],
                     )
@@ -213,7 +219,7 @@ class BrowserSession:
                     self.context = self.browser.new_context(
                         locale="zh-CN",
                         user_agent=UA,
-                        viewport={"width": 1366, "height": 900},
+                        viewport=self.viewport,
                     )
                 self.context.add_init_script(
                     "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"
@@ -349,7 +355,9 @@ def _walk_reviews(obj, out):
     if isinstance(obj, dict):
         if _looks_like_review(obj):
             out.append(obj)
-        for value in obj.values():
+        for key, value in obj.items():
+            if key in ("reply", "replies", "merchantReply", "shopReply"):
+                continue
             _walk_reviews(value, out)
     elif isinstance(obj, list):
         for value in obj:
@@ -671,21 +679,65 @@ def fetch_amap(poi_id, out_dir, headed=False, max_scroll=8, profile_dir=None, ch
     return rows
 
 
-def search_baidu(keyword, city_code, out_dir, headed=False, profile_dir=None, channel="auto"):
+def search_baidu(keyword, city_code, out_dir, headed=False, profile_dir=None, channel="auto", city=None):
     out_dir = ensure_dir(Path(out_dir))
+    query_text = str(keyword or "").strip()
+    if city and str(city).strip() and str(city).strip() not in query_text:
+        query_text = f"{str(city).strip()} {query_text}"
+    captured_search = []
+    data = None
     with BrowserSession(headed=headed, profile_dir=profile_dir, channel=channel) as session:
         page = session.page
+
+        def on_search_response(resp):
+            try:
+                url = resp.url
+                if "map.baidu.com" not in url or ("qt=spot" not in url and "qt=s&" not in url):
+                    return
+                body = resp.json()
+            except Exception:
+                return
+            if isinstance(body, dict):
+                captured_search.append({"url": url, "body": body})
+
+        page.on("response", on_search_response)
         page.goto(BAIDU_HOME, wait_until="domcontentloaded", timeout=60000)
-        page.wait_for_timeout(1500)
-        data = _goto_json(
-            page,
-            BAIDU_SEARCH_URL.format(kw=quote(keyword), city=city_code or "0"),
-            headed,
-            out_dir,
-            home_url=BAIDU_HOME,
-        )
+        page.wait_for_timeout(2000)
+        try:
+            inp = page.locator("#sole-input").first
+            if inp.count() > 0 and inp.is_visible(timeout=2000):
+                inp.fill(query_text)
+                page.wait_for_timeout(400)
+                inp.press("Enter")
+                page.wait_for_timeout(3500)
+        except Exception:
+            pass
+        try:
+            page.remove_listener("response", on_search_response)
+        except Exception:
+            pass
+
+        pois = []
+        seen_uids = set()
+        for item in captured_search:
+            for poi in _baidu_flatten(item.get("body")):
+                uid = poi.get("uid")
+                if uid and uid not in seen_uids:
+                    seen_uids.add(uid)
+                    pois.append(poi)
+        if pois:
+            data = captured_search
+        else:
+            data = _goto_json(
+                page,
+                BAIDU_SEARCH_URL.format(kw=quote(keyword), city=city_code or "0"),
+                headed,
+                out_dir,
+                home_url=BAIDU_HOME,
+            )
+            pois = _baidu_flatten(data)
     save_json(out_dir / "raw" / "baidu_search.json", data)
-    rows = [_baidu_poi_row(poi) for poi in _baidu_flatten(data)]
+    rows = [_baidu_poi_row(poi) for poi in pois]
     print(f"浏览器搜索到 {len(rows)} 个候选店铺")
     if not rows:
         print("  没抓到候选。多为验证码未通过；请加 --headed 重跑并手动完成验证。")
@@ -715,63 +767,95 @@ def fetch_baidu(
         page.goto(BAIDU_HOME, wait_until="domcontentloaded", timeout=60000)
         page.wait_for_timeout(1500)
 
-        if not (x and y):
-            info_url = BAIDU_INFO_URL.format(uid=uid)
+        ugcapi_fetched = 0
+        ugcapi_total = 0
+        for page_index in range(1, max(1, int(max_pages)) + 1):
+            cancel_check()
+            url = BAIDU_UGCAPI_URL.format(uid=uid, page=page_index)
             try:
-                info = _goto_json(page, info_url, headed, out_dir, home_url=BAIDU_HOME)
-                captured.append({"url": info_url, "body": info})
-                pois = _baidu_flatten(info)
-                if pois:
-                    x, y = pois[0].get("x"), pois[0].get("y")
-                    name = name or pois[0].get("name")
-                    save_json(out_dir / "raw" / "baidu_info.json", pois[0])
+                resp = session.context.request.get(
+                    url, headers={"Referer": BAIDU_HOME}, timeout=20000
+                )
+                data = resp.json()
             except Exception as exc:
-                print(f"[warn] 获取百度 POI 坐标失败: {exc}")
+                cancel_check()
+                print(f"[warn] 百度第 {page_index} 页评论请求失败: {exc}")
+                break
+            cancel_check()
+            if not isinstance(data, dict) or data.get("errno") != 0:
+                break
+            page_data = data.get("data") or {}
+            comments = page_data.get("comment_list") or []
+            if not comments:
+                break
+            captured.append({"url": url, "body": data})
+            ugcapi_fetched += 1
+            ugcapi_total += len(comments)
+            total_num = int(page_data.get("totalNum") or 0)
+            print(f"  第 {page_index} 页，{len(comments)} 条评论" + (f"（总计 {total_num}）" if total_num else ""))
+            if total_num and ugcapi_total >= total_num:
+                break
+        if ugcapi_fetched:
+            print(f"百度评论接口共抓取 {ugcapi_fetched} 页")
 
-        cap, handler = _attach_capture(page, r"map\.baidu\.com|map\.bdimg\.com")
-        if x and y:
-            url = BAIDU_POI_URL.format(name=quote(name or ""), x=x, y=y, uid=uid)
-            try:
-                page.goto(url, wait_until="domcontentloaded", timeout=60000)
-                page.wait_for_timeout(4000)
-                if _wait_risk(page, 15) or _detect_risk(page):
-                    _risk_help(headed, out_dir, page=page)
+        if not ugcapi_fetched:
+            if not (x and y):
+                info_url = BAIDU_INFO_URL.format(uid=uid)
+                try:
+                    info = _goto_json(page, info_url, headed, out_dir, home_url=BAIDU_HOME)
+                    captured.append({"url": info_url, "body": info})
+                    pois = _baidu_flatten(info)
+                    if pois:
+                        x, y = pois[0].get("x"), pois[0].get("y")
+                        name = name or pois[0].get("name")
+                        save_json(out_dir / "raw" / "baidu_info.json", pois[0])
+                except Exception as exc:
+                    print(f"[warn] 获取百度 POI 坐标失败: {exc}")
+
+            cap, handler = _attach_capture(page, r"map\.baidu\.com|map\.bdimg\.com")
+            if x and y:
+                url = BAIDU_POI_URL.format(name=quote(name or ""), x=x, y=y, uid=uid)
+                try:
                     page.goto(url, wait_until="domcontentloaded", timeout=60000)
                     page.wait_for_timeout(4000)
-                for _ in range(max(1, max_pages)):
-                    cancel_check()
-                    page.mouse.wheel(0, 2000)
-                    page.wait_for_timeout(1200)
-                    for text in ("查看全部评论", "全部评论", "评论"):
-                        try:
-                            locator = page.get_by_text(text, exact=False).first
-                            if locator.is_visible(timeout=300):
-                                locator.click(timeout=1500)
-                                page.wait_for_timeout(1500)
-                                break
-                        except Exception:
-                            pass
-                page.wait_for_timeout(1500)
-            except Exception as exc:
-                cancel_check()
-                print(f"[warn] 打开百度 POI 页面失败: {exc}")
-        page.remove_listener("response", handler)
-        captured.extend(cap)
-
-        for template in BAIDU_UGC_URLS:
-            for pageno in range(max(1, max_pages)):
-                cancel_check()
-                url = template.format(uid=uid, page=pageno)
-                try:
-                    data = _goto_json(page, url, headed, out_dir, home_url=BAIDU_HOME)
+                    if _wait_risk(page, 15) or _detect_risk(page):
+                        _risk_help(headed, out_dir, page=page)
+                        page.goto(url, wait_until="domcontentloaded", timeout=60000)
+                        page.wait_for_timeout(4000)
+                    for _ in range(max(1, max_pages)):
+                        cancel_check()
+                        page.mouse.wheel(0, 2000)
+                        page.wait_for_timeout(1200)
+                        for text in ("查看全部评论", "全部评论", "评论"):
+                            try:
+                                locator = page.get_by_text(text, exact=False).first
+                                if locator.is_visible(timeout=300):
+                                    locator.click(timeout=1500)
+                                    page.wait_for_timeout(1500)
+                                    break
+                            except Exception:
+                                pass
+                    page.wait_for_timeout(1500)
                 except Exception as exc:
                     cancel_check()
-                    print(f"[warn] {url} -> {exc}")
-                    break
-                cancel_check()
-                captured.append({"url": url, "body": data})
-                if not extract_reviews(data):
-                    break
+                    print(f"[warn] 打开百度 POI 页面失败: {exc}")
+            page.remove_listener("response", handler)
+            captured.extend(cap)
+
+            for template in BAIDU_UGC_URLS:
+                for pageno in range(max(1, max_pages)):
+                    cancel_check()
+                    url = template.format(uid=uid, page=pageno)
+                    try:
+                        data = _goto_json(page, url, headed, out_dir, home_url=BAIDU_HOME)
+                    except Exception as exc:
+                        cancel_check()
+                        print(f"[warn] {url} -> {exc}")
+                        break
+                    cancel_check()
+                    captured.append({"url": url, "body": data})
+                    if not extract_reviews(data):
+                        break
     save_json(out_dir / "raw" / "captured.json", captured)
     rows = _collect(captured, "baidu", name or uid, uid)
     cancel_check()

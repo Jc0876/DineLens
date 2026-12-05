@@ -16,8 +16,8 @@
   <form id="search-form">
     <label>餐厅名称<input id="restaurant" required maxlength="200" autocomplete="off"></label>
     <label>城市<input id="city" required maxlength="100" autocomplete="address-level2"></label>
-    <label>评论来源<select id="source"><option value="amap">高德地图</option><option value="baidu">百度地图</option></select></label>
-    <label>城市代码<input id="city-code" inputmode="numeric" pattern="[0-9]{1,8}" placeholder="百度浏览器搜索时填写"></label>
+    <label>评论来源<select id="source"><option value="amap">高德地图</option><option value="baidu">百度地图</option><option value="meituan">美团外卖</option></select></label>
+    <label>城市代码<input id="city-code" inputmode="numeric" pattern="[0-9]{1,8}" placeholder="可选，高德/百度城市代码"></label>
     <button id="search-button">搜索分店</button>
   </form>
   <p id="message" role="status" aria-live="polite">输入餐厅名称和城市，核对地址后确认分店。</p>

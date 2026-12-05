@@ -46,6 +46,7 @@ DineLens/
 
 ## Notes
 
+- **Sources**: the analysis page offers AMap, Baidu and Meituan Takeaway. Meituan search follows the account's current H5 delivery location; the city-code field is optional and only used as a city hint for AMap/Baidu (Baidu browser search no longer requires it). Complete the first Meituan login and address selection from the CLI with `--headed`; the web/backend reuses the same `browser-profile/`.
 - The backend address is **not hardcoded**: the function reads the `BACKEND_URL`
   environment variable (Pages → Settings → Environment variables), e.g.
   `BACKEND_URL = https://your-tunnel-host.example.com`. Set it for Production *and*

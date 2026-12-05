@@ -21,7 +21,7 @@ def main(argv=None):
     retry.add_argument("--reason", required=True)
     analysis = sub.add_parser("analyse")
     analysis.add_argument("input", type=Path)
-    analysis.add_argument("--source", choices=["amap", "baidu"], required=True)
+    analysis.add_argument("--source", choices=["amap", "baidu", "meituan"], required=True)
     analysis.add_argument("--poi-id", required=True)
     analysis.add_argument("--store", required=True)
     analysis.add_argument("--city", required=True)

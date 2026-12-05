@@ -52,11 +52,12 @@ class IntegrationTests(unittest.TestCase):
         self.path = Path(self.temp.name) / "test.db"
         self.settings_path = Path(self.temp.name) / "settings.json"
 
-    def app(self, collector=None, settings_path=None):
+    def app(self, collector=None, settings_path=None, searcher=None):
         path = Path(settings_path or self.settings_path)
         with patch.dict(os.environ, {"DINELENS_SETTINGS_PATH": str(path)}, clear=False):
             return create_app(database_path=self.path, collector=collector or FixedCollector(),
-                              searcher=lambda q, city, source, **kwargs: [BRANCH], origins=["http://testserver"])
+                              searcher=searcher or (lambda q, city, source, **kwargs: [BRANCH]),
+                              origins=["http://testserver"])
 
     def session(self, client):
         response = client.post("/owner-session", headers={"Origin": "http://testserver"})
@@ -98,6 +99,27 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(client.delete("/history/" + hid, headers=headers).status_code, 204)
             self.assertEqual(client.get("/shared-report", headers=bearer).status_code, 404)
             self.assertIsNone(client.get("/jobs/" + created["id"]).json()["report"])
+
+    def test_meituan_branch_search_and_report(self):
+        branch = {"id": "V_test", "source": "meituan", "name": "美团测试店",
+                  "city": "珠海", "address": "测试地址", "x": 113.5, "y": 22.3}
+        app = self.app(collector=Collector(),
+                       searcher=lambda q, city, source, **kwargs: [branch])
+        with TestClient(app) as client:
+            headers = self.session(client)
+            items = client.get("/branches", params={"q": "Test", "city": "珠海", "source": "meituan"}).json()["items"]
+            self.assertEqual(items[0]["source"], "meituan")
+            with patch("fetchers.meituan.fetch_meituan",
+                       return_value=[row("味道不错", "5", "m1", source="meituan", poi_id="V_test")]) as fetch:
+                response = client.post("/jobs", headers=headers,
+                                       json={"store": "Test", "branch_id": items[0]["branch_id"], "branch_confirmed": True})
+                self.assertEqual(response.status_code, 201, response.text)
+                done = wait(app.state.manager, response.json()["id"])
+            self.assertEqual(done["state"], "done")
+            self.assertFalse(fetch.call_args.kwargs["headed"])
+            self.assertEqual(fetch.call_args.kwargs["xy"], (113.5, 22.3))
+            report = client.get("/reports/" + done["report_id"]).json()
+            self.assertEqual(report["score"]["valid_count"], 1)
 
     def test_csrf_origin_and_validation(self):
         with TestClient(self.app()) as client:

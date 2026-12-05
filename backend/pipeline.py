@@ -48,7 +48,7 @@ class Collector:
     def __call__(self, job, cancel_check):
         if not job.branch or not job.branch.get("id") or not job.branch.get("city"):
             raise NeedsOperator("请先搜索并确认城市和具体分店，再创建分析任务。")
-        from fetchers import browser_fetch
+        from fetchers import browser_fetch, meituan
         cancel_check()
         profile_dir = os.getenv("DINELENS_BROWSER_PROFILE", str(Path("browser-profile").resolve()))
         # Browser captures are temporary. The validated comments and report
@@ -65,6 +65,17 @@ class Collector:
                         common.pop("max_scroll")
                         rows = browser_fetch.fetch_baidu(job.branch["id"], max_pages=10, name=job.store,
                                                           xy=(job.branch.get("x"), job.branch.get("y")), **common)
+                    elif job.branch["source"] == "meituan":
+                        rows = meituan.fetch_meituan(
+                            job.branch["id"],
+                            Path(output),
+                            headed=False,
+                            max_scroll=10,
+                            profile_dir=profile_dir,
+                            cancel_check=cancel_check,
+                            store=job.store,
+                            xy=(job.branch.get("x"), job.branch.get("y")),
+                        )
                     else:
                         raise NeedsOperator("不支持这个评论来源。")
                     if not rows:
@@ -80,10 +91,12 @@ class Collector:
 def search_branches(query, city, source, city_code=None):
     from main import load_config, search
     config = load_config()
-    if source == "baidu" and not config["baidu_ak"] and not city_code:
-        raise NeedsOperator("百度浏览器搜索需要城市代码，例如杭州为 179，或配置 BAIDU_AK。")
     profile_dir = os.getenv("DINELENS_BROWSER_PROFILE", str(Path("browser-profile").resolve()))
-    uses_browser = (source == "amap" and not config["amap_key"]) or (source == "baidu" and not config["baidu_ak"])
+    uses_browser = (
+        (source == "amap" and not config["amap_key"])
+        or (source == "baidu" and not config["baidu_ak"])
+        or source == "meituan"
+    )
     with tempfile.TemporaryDirectory(prefix="dinelens-search-") as output:
         if uses_browser:
             with browser_profile_lock(profile_dir, timeout=15.0):

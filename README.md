@@ -23,7 +23,7 @@ controls. See [`admin/README.md`](admin/README.md) for the admin token setup.
 Restaurant name + city
         │
         ▼
-[1] Store search & disambiguation          AMap API / browser fallback
+[1] Store search & disambiguation          AMap / Baidu / Meituan sources
         │
         ▼
 [2] Review collection                      Playwright + review endpoint
@@ -42,9 +42,11 @@ Restaurant name + city
 
 ### 1. Store search and disambiguation
 
-- Two interchangeable channels:
+- Three sources:
   - **AMap Web Service API** (`/v3/place/text`, `/v3/place/detail`) when an API key is configured;
-  - **Browser fallback** (no key required): a real Chromium/Edge instance loads the map site's search page and the program captures the page's own JSON responses to extract the candidate list.
+  - **Browser fallback** (no key required): a real Chromium/Edge instance loads the map site's search page and the program captures the page's own JSON responses to extract the candidate list;
+  - **Meituan Takeaway H5** (`h5.waimai.meituan.com`): the CLI opens the search-results page directly and parses `openh5/search/globalpage`. Results follow the account's current delivery location, so switch the address in the H5 page before searching another city.
+- Baidu browser search no longer requires `city_code`; the home-page search box is used and `qt=spot` / `qt=s` responses are captured. A `city_code`, when supplied, is still passed through.
 - Candidates are normalized to `id / name / address / city / rating / tel`; the target branch is confirmed manually or auto-picked by name/address matching.
 
 ### 2. Review collection
@@ -56,6 +58,13 @@ Restaurant name + city
   # mode: 1 = with photos, 2 = negative, 4 = all, 5 = latest
   ```
 
+- Baidu browser collection prefers the public UGC endpoint
+  `https://ugcapi.baidu.com/richindex/2/comment?uid=...&pageIndex=...`; when that
+  returns no usable list it falls back to the map-site UGC endpoints.
+- Meituan Takeaway collection uses
+  `https://i.waimai.meituan.com/openh5/poi/comments` on the H5 menu page. The CLI
+  can open the menu page directly from `poi_id_str` (plus optional coordinates);
+  the first run needs `--headed` so the operator can complete login/verification.
 - Sessions are established by driving a real browser via **Playwright** with a persistent profile directory. All JSON responses seen by the page are intercepted and stored verbatim under `raw/` so results can be audited and re-parsed later.
 - **Risk-control handling**: the program detects slider/login challenges (including ones rendered inside iframes), waits for manual completion when running in headed mode, then reuses the verified session for subsequent requests.
 - Pagination follows `page_total` until exhausted; collected reviews are de-duplicated by `review_id`, with `(text, author, time)` as a fallback key.
@@ -96,6 +105,7 @@ Normalized review fields: `source, store, poi_id, author, rating, date, content,
 ### 6. Web application and control panel
 
 - The FastAPI service in `backend/` connects the existing collectors to analysis and SQLite persistence. The single-worker queue supports cooperative cancellation while queued, collecting or analysing, checkpoint recovery, private history and revocable read-only sharing.
+- The analysis page's source selector offers AMap, Baidu and Meituan Takeaway; the API accepts `/branches?source=meituan`, and `python -m backend.manage analyse --source meituan` analyses exported JSONL directly.
 - Open `/web/analysis.html` on the local backend, or `analysis.html` on Pages. See [`backend/README.md`](backend/README.md) for session/CSRF handoff, configuration and API details.
 - `admin/` is a local-only control panel on `127.0.0.1:8765` for backend/frontend/tunnel/Pages/LLM/database status, the LLM switch and log tailing. Start it with `start_all.bat`; setup and security notes are in [`admin/README.md`](admin/README.md).
 - `docs/personal_delivery.md` records the validation and remaining external dependencies.
@@ -116,7 +126,8 @@ A companion manager for exposing the app from a home computer through **Cloudfla
 DineLens/
 ├── main.py                  # CLI entry: search / reviews / run
 ├── fetchers/
-│   ├── browser_fetch.py     # Playwright: search, review fetching, risk handling
+│   ├── browser_fetch.py     # Playwright: AMap/Baidu search and reviews, risk handling
+│   ├── meituan.py           # Meituan Takeaway H5 search, menu page and comments
 │   ├── amap_official.py     # AMap Web Service API wrapper
 │   ├── baidu_official.py    # Baidu Place API wrapper
 │   └── common.py            # storage & utility helpers
@@ -175,9 +186,17 @@ python main.py reviews --source amap --poi-id B023B09325 --pages 10 --headed
 
 # 3) one-shot: search -> pick -> fetch
 python main.py run --source amap --keyword "店名 城市" --city-code 330100 --headed
+
+# 4) Meituan Takeaway H5 (search follows the account's current delivery location)
+python main.py search --source meituan --keyword "麦当劳 珠海唐家湾" --headed
+python main.py run --source meituan --keyword "麦当劳 珠海唐家湾" --headed
+python main.py reviews --source meituan --poi-id V_juOewgOpJVJQs8hGn55AI --headed
+
+# Baidu browser search no longer needs --city-code
+python main.py search --source baidu --keyword "麦当劳 珠海唐家湾" --headed
 ```
 
-Note: `--headed` opens a visible browser window so that a CAPTCHA/slider can be completed manually when a platform requires it; the verified session is stored in `browser-profile/` and reused afterwards.
+Note: `--headed` opens a visible browser window so that a CAPTCHA/slider can be completed manually when a platform requires it; the verified session is stored in `browser-profile/` and reused afterwards. The first Meituan run also uses this window to log in and switch the H5 delivery address.
 
 To run the backend and the local control panel:
 
@@ -197,7 +216,7 @@ The control panel is local-only and requires `DINELENS_ADMIN_TOKEN`.
 
 ## Roadmap
 
-- **Phase 1 — Data pipeline** (done): search, collection, de-duplication, export.
+- **Phase 1 — Data pipeline** (done): AMap, Baidu and Meituan sources, collection, de-duplication, export.
 - **Phase 2 — Analysis engine**: rules-first screening with optional Ollama for `uncertain` reviews, constrained source quotations, Phase 1 hybrid observation signals (`hybrid_analysis`, `mode=observe`, optional `--embedding-model`), and real-model regression tests. Public sentiment benchmark results are recorded in `docs/validation/`; screening quality evaluation still awaits independently annotated reviews.
 - **Phase 3 — Scoring & report**: weighted scoring, uncertainty bounds and explainable report pages implemented.
 - **Phase 4 — Web application**: persistent jobs, three-stage cancellation, private history, controlled sharing, and a standalone error-recovery page (`web/guangxiang/analysis.html`) integrated. Live source verification, production deployment and independent screening evaluation remain team integration work.

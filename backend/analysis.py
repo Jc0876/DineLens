@@ -141,7 +141,7 @@ def rating_value(row):
     value = row.get("rating")
     if value in (None, "") or isinstance(value, bool):
         return None
-    known_scale = row.get("source") in {"amap", "baidu"} or (row.get("rating_min"), row.get("rating_max")) == (1, 5)
+    known_scale = row.get("source") in {"amap", "baidu", "meituan"} or (row.get("rating_min"), row.get("rating_max")) == (1, 5)
     if not known_scale:
         return None
     try:
@@ -160,7 +160,7 @@ def review_identity(row):
             raw = {}
     external = row.get("review_id") or row.get("source_review_id")
     if isinstance(raw, dict):
-        external = external or next((raw[k] for k in ("review_id", "reviewId", "comment_id", "commentId", "id") if raw.get(k)), None)
+        external = external or next((raw[k] for k in ("review_id", "reviewId", "comment_id", "commentId", "wm_comment_id", "cmt_id", "uniqkey", "id") if raw.get(k)), None)
     fallback = (normalized_text(row.get("content")), str(row.get("author") or ""), str(row.get("date") or ""))
     identity = (row.get("source"), row.get("poi_id"), str(external) if external else fallback)
     return "rev_" + hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()[:24]

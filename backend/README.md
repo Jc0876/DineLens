@@ -21,16 +21,17 @@ Linux 与 macOS 可使用 `.venv/bin/python`。实际采集还需要执行 `pyth
 
 ## 数据来源与输入
 
-搜索复用 `main.search`、AMap/Baidu 官方元数据查询和现有浏览器搜索。高德地图脚本未加载出候选时，使用同一浏览器会话查询地点接口，并保留验证码处理。采集复用 `fetchers.browser_fetch.fetch_amap` 与 `fetch_baidu`。新增的 `cancel_check` 参数为可选参数，原有 CLI 调用继续有效。
+搜索复用 `main.search`、AMap/Baidu 官方元数据查询、浏览器搜索和美团外卖 H5。高德地图脚本未加载出候选时，使用同一浏览器会话查询地点接口，并保留验证码处理。百度浏览器搜索使用首页搜索框并捕获 `qt=spot`/`qt=s` 响应，评论优先请求 `ugcapi.baidu.com/richindex/2/comment`。美团通过 `fetchers.meituan.search_meituan` 解析 `openh5/search/globalpage`，采集复用 `fetchers.meituan.fetch_meituan`（`openh5/poi/comments`）。新增的 `cancel_check` 参数为可选参数，原有 CLI 调用继续有效。
 
-规范化输入保持现有 `source / store / poi_id / author / rating / date / content / url / raw` 字段。数字评分字符串会被解析。AMap/Baidu 按 1 至 5 分处理，其他来源需声明 `rating_min=1`、`rating_max=5`。无效或缺失评分单独排除，评论文本仍可参与摘要。来源或 `poi_id` 不匹配的记录会被拒收。
+规范化输入保持现有 `source / store / poi_id / author / rating / date / content / url / raw` 字段。数字评分字符串会被解析。AMap/Baidu/Meituan 按 1 至 5 分处理，其他来源需声明 `rating_min=1`、`rating_max=5`。无效或缺失评分单独排除，评论文本仍可参与摘要。来源或 `poi_id` 不匹配的记录会被拒收。美团主键支持 `wm_comment_id`，百度支持 `cmt_id` / `uniqkey`。
 
-API 搜索要求餐厅名称和城市。百度浏览器搜索在没有 `BAIDU_AK` 时还要求 `city_code`，例如杭州为 `179`。高德可使用 `330100`。搜索结果保存在数据库中，创建任务使用服务器返回的 `branch_id` 并明确确认。
+API 搜索要求餐厅名称和城市。百度浏览器搜索不再要求 `city_code`（首页搜索框会拼接城市和关键词；传入时仍继续透传），高德可使用 `330100`。美团外卖搜索基于账号当前定位的周边范围，换城市需先在 H5 里切换收货地址。搜索结果保存在数据库中，创建任务使用服务器返回的 `branch_id` 并明确确认。
 
 平台要求登录时，先使用原有 CLI 在可见浏览器中完成验证。
 
 ```powershell
 python main.py reviews --source amap --poi-id B023B09325 --headed
+python main.py reviews --source meituan --poi-id V_juOewgOpJVJQs8hGn55AI --headed
 ```
 
 后台默认复用仓库的 `browser-profile/`，也可设置 `DINELENS_BROWSER_PROFILE`。浏览器搜索与后台采集通过进程内按目录隔离的互斥锁串行访问同一 profile，避免 Chromium `user_data_dir` 锁冲突（搜店等待超时会提示稍后重试，采集等待期间仍响应取消）。本机验证使用 `var/validation/probe-profile`，可将该目录的绝对路径配置为 `DINELENS_BROWSER_PROFILE` 复用已完成的登录与验证。后台遇到验证、来源故障或无可用评论时进入 `needs_operator`，页面显示处理原因。每次最多处理 200 条采集结果，临时浏览器响应文件在采集结束时清理。
@@ -39,6 +40,7 @@ python main.py reviews --source amap --poi-id B023B09325 --headed
 
 ```powershell
 python -m backend.manage analyse out/example/reviews.jsonl --source amap --poi-id B023B09325 --store 楼外楼 --city 杭州 --output out/example/report.json
+python -m backend.manage analyse out/meituan/reviews.jsonl --source meituan --poi-id V_juOewgOpJVJQs8hGn55AI --store 麦当劳 --city 珠海 --output out/example/meituan-report.json
 ```
 
 ## 分析与评分
@@ -144,7 +146,7 @@ X-Admin-Token: <DINELENS_ADMIN_TOKEN>
 | GET | `/settings` | 200 | 读取 LLM 开关、模型和 URL（需 admin token，仅本地访问） |
 | PUT | `/settings` | 200 | 更新 LLM 设置（需 admin token，仅本地访问；对新任务生效） |
 | POST GET | `/owner-session` | 201 或 200 | 建立或读取匿名会话 |
-| GET | `/branches?q=名称&city=城市&source=amap` | 200 | 搜索分店，可附 `city_code`（需匿名会话，每分钟限流 20 次） |
+| GET | `/branches?q=名称&city=城市&source=amap` | 200 | 搜索分店，`source` 支持 `amap`/`baidu`/`meituan`，可附 `city_code`（需匿名会话，每分钟限流 20 次） |
 | POST | `/jobs` | 201 | 创建任务，可带 `Idempotency-Key` |
 | GET | `/jobs` | 200 | 当前所有者的任务列表 |
 | GET | `/jobs/{id}` | 200 | 查询任务与已有结果 |
@@ -204,4 +206,4 @@ $env:DINELENS_OLLAMA_URL='http://127.0.0.1:11434'
 python -m pytest backend/test_local_model_live.py -q
 ```
 
-默认测试不会启动浏览器或调用本机模型，因此跳过 14 项（12 个浏览器 E2E 测试 + 1 个本地 Ollama 实时测试 + 1 个本地 embedding 模型测试）；单独开启后，真实 7B 模型测试为 1 passed + 6 subtests（本机 2026-11-15 结果）。浏览器测试使用真实页面、API、分析和数据库，并在采集边界注入固定样本。可选择 `chrome` 或安装 Playwright Chromium 后调整测试启动通道。测试、算法指标及真实来源检查记录位于 `docs/personal_delivery.md`、`docs/hybrid_review_analysis_phase1.md` 和 `docs/validation/`。
+默认测试不会启动浏览器或调用本机模型，因此跳过 14 项（12 个浏览器 E2E 测试 + 1 个本地 Ollama 实时测试 + 1 个本地 embedding 模型测试）；当前全量为 142 passed、14 skipped、25 subtests passed。单独开启后，真实 7B 模型测试为 1 passed + 6 subtests（本机 2026-11-15 结果）。浏览器测试使用真实页面、API、分析和数据库，并在采集边界注入固定样本。可选择 `chrome` 或安装 Playwright Chromium 后调整测试启动通道。测试、算法指标及真实来源检查记录位于 `docs/personal_delivery.md`、`docs/hybrid_review_analysis_phase1.md` 和 `docs/validation/`。

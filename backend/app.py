@@ -195,7 +195,7 @@ def create_app(*, database_path=None, collector=None, engine=None, searcher=None
 
     @app.get("/branches")
     def branches(request: Request, owner_id=Depends(owner), q: str = Query(min_length=1, max_length=200),
-                 city: str = Query(min_length=1, max_length=100), source: Literal["amap", "baidu"] = "amap",
+                 city: str = Query(min_length=1, max_length=100), source: Literal["amap", "baidu", "meituan"] = "amap",
                  city_code: str | None = Query(default=None, pattern=r"^\d{1,8}$")):
         if not q.strip() or not city.strip():
             raise HTTPException(422, "餐厅名称和城市不能为空。")
