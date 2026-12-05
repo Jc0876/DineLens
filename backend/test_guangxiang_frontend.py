@@ -104,6 +104,58 @@ def test_network_error_and_empty_search(frontend):
     expect(page.locator('#restaurant')).to_have_value('测试餐厅')
 
 
+@pytest.mark.parametrize('items', [
+    [None],
+    [{'name': '异常分店'}],
+    [{'branch_id': '', 'name': '异常分店'}],
+    [{'branch_id': ' ', 'name': '异常分店'}],
+    [{'branch_id': 'x' * 129, 'name': '异常分店'}],
+    [{'branch_id': 42, 'name': '异常分店'}],
+    [{'branch_id': 'candidate', 'name': '正常分店'}, None],
+])
+def test_incomplete_candidates_cannot_create_jobs(frontend, items):
+    from playwright.sync_api import expect
+    page, app, _, _ = frontend
+    page.route('**/branches?*', lambda route: route.fulfill(json={'items': items}))
+    page.locator('#search-button').click()
+    expect(page.locator('#message')).to_contain_text('分店信息不完整')
+    expect(page.locator('#candidates button')).to_have_count(0)
+    expect(page.locator('#search-button')).to_be_enabled()
+    expect(page.locator('#restaurant')).to_have_value('测试餐厅')
+    assert app.state.manager.list_jobs() == []
+    page.unroute('**/branches?*')
+    search(page)
+
+
+@pytest.mark.parametrize('state', ['future_state', 'constructor', '__proto__'])
+def test_unknown_task_state_keeps_submission_locked(frontend, state):
+    from playwright.sync_api import expect
+    page, app, _, _ = frontend
+    reads = []
+
+    def unknown_state(route):
+        reads.append(route.request.url)
+        route.fulfill(json={'id': route.request.url.rsplit('/', 1)[-1], 'state': state})
+
+    page.route('**/jobs/*', unknown_state)
+    search(page)
+    page.get_by_role('button', name='确认此分店并分析').click()
+    expect(page.locator('#task-state')).to_have_text('任务状态暂无法识别')
+    expect(page.locator('#task-message')).to_contain_text('请稍后恢复查询')
+    expect(page.locator('#search-button')).to_be_disabled()
+    expect(page.locator('#candidates button')).to_be_disabled()
+    expect(page.locator('#cancel')).to_be_hidden()
+    expect(page.locator('#resume')).to_be_visible()
+    page.clock.install()
+    page.clock.fast_forward(3000)
+    assert len(reads) == 1
+    assert len(app.state.manager.list_jobs()) == 1
+    page.unroute('**/jobs/*')
+    page.locator('#resume').click()
+    expect(page.locator('#task-state')).to_have_text('采集中')
+    assert len(app.state.manager.list_jobs()) == 1
+
+
 def test_lost_create_response_reuses_key_and_prevents_duplicate_jobs(frontend):
     from playwright.sync_api import expect
     page, app, release, _ = frontend

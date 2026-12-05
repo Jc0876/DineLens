@@ -45,7 +45,7 @@ function renderJob(job) {
     failed: '分析未完成，请联系操作人员检查任务原因；处理后可重新发起分析。',
     needs_operator: '任务需要人工处理。请联系操作人员检查评论来源的登录状态或平台验证，并按后台流程处理。'
   };
-  taskNotice(hints[job.state] || '请稍后恢复查询，确认原任务状态后再操作。',
+  taskNotice(known ? hints[job.state] : '请稍后恢复查询，确认原任务状态后再操作。',
     !known || ['failed', 'needs_operator'].includes(job.state));
   byId('cancel').hidden = !known || !taskRunning;
   byId('cancel').textContent = cancelRequested ? '等待任务安全停止' : '取消任务';
@@ -135,7 +135,11 @@ byId('search-form').addEventListener('submit', async event => {
   if (byId('city-code').value.trim()) params.set('city_code', byId('city-code').value.trim());
   try {
     const data = await client.request('/branches?' + params);
-    if (!Array.isArray(data?.items)) throw new Error('服务返回的分店信息不完整，请稍后重新搜索。');
+    if (!Array.isArray(data?.items) || data.items.some(branch => !branch
+      || typeof branch.branch_id !== 'string' || !branch.branch_id.trim()
+      || branch.branch_id.length > 128)) {
+      throw new Error('服务返回的分店信息不完整，请稍后重新搜索。');
+    }
     notify(data.items.length ? '请核对地址，确认要分析的分店。' : '未找到分店，请调整名称或城市。');
     for (const branch of data.items) {
       const article = document.createElement('article');
