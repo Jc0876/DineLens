@@ -59,7 +59,7 @@ def lexicon_sentiment(text):
                     continue
                 occupied.update(covered)
                 prefix = text[max(0, match.start() - 14):match.start()].lower()
-                negate = re.search(r"(?:不|没|并非|not\s+|never\s+|n't\s+)(?:太|很|特别|really\s+|very\s+)?$", prefix)
+                negate = re.search(r"(?:不|没|并非|not\s+|never\s+|n't\s+)(?:是|算|有)?(?:太|很|特别|非常|够|怎么|那么|really\s+|very\s+)?$", prefix)
                 votes.append(-sign if negate else sign)
     if 1 in votes and -1 in votes:
         return "mixed"
@@ -355,7 +355,14 @@ class AnalysisEngine:
                 quote = span["quote"]
                 if not quote or quote not in text or span["aspect"] not in {*ASPECTS, "other"} or span["polarity"] not in {"positive", "negative", "neutral", "mixed", "unknown"}:
                     raise ValueError("Analysis evidence is invalid")
-                offset = text.index(quote)
+                span_start = span.get("start")
+                span_end = span.get("end")
+                if (isinstance(span_start, int) and isinstance(span_end, int)
+                        and 0 <= span_start <= span_end <= len(text)
+                        and text[span_start:span_end] == quote):
+                    offset = span_start
+                else:
+                    offset = text.index(quote)
                 item = {"review_id": rid, "aspect": span["aspect"], "polarity": span["polarity"], "quote": quote,
                         "start": offset, "end": offset + len(quote), "evidence_status": "available"}
                 assessment["aspects"].append({k: item[k] for k in ("aspect", "polarity", "start", "end")})

@@ -131,3 +131,23 @@ class PipelineTests(unittest.TestCase):
             finally:
                 release.set()
                 manager.shutdown()
+
+    def test_browser_profile_lock_serializes_and_supports_cancel(self):
+        from .pipeline import browser_profile_lock
+        with tempfile.TemporaryDirectory() as directory:
+            profile = str(Path(directory) / "profile")
+            with browser_profile_lock(profile):
+                with self.assertRaises(NeedsOperator):
+                    with browser_profile_lock(profile, timeout=0.05):
+                        pass
+                calls = 0
+
+                def cancel():
+                    nonlocal calls
+                    calls += 1
+                    raise JobCancelled()
+
+                with self.assertRaises(JobCancelled):
+                    with browser_profile_lock(profile, cancel_check=cancel):
+                        pass
+                self.assertEqual(calls, 1)

@@ -6,6 +6,7 @@ const statusElement = document.getElementById('status');
 const container = document.getElementById('report');
 const aspectLabels = { food: '食物', service: '服务', price: '价格', atmosphere: '环境', other: '其他' };
 const polarityLabels = { positive: '正面', negative: '负面', mixed: '褒贬并存', neutral: '中性', unknown: '未确定' };
+const decisionLabels = { retained: '已保留', flagged: '已标记可疑', uncertain: '未判定（已排除）' };
 const methodLabels = { mean_v1: '平均分', bayesian_v1: '考虑样本量', bayesian_time_v1: '考虑样本量与评论时间' };
 const reasonLabels = { PROMOTIONAL_REVIEW_OFFER: '评论推广或有偿评价邀约', NO_TEXT: '无可分析正文',
   NO_CLEAR_SENTIMENT: '规则无法确定情感', LLM_DISABLED: 'LLM 未启用', LLM_UNAVAILABLE: 'LLM 不可用',
@@ -79,7 +80,7 @@ function render(report) {
     const screening = element('section');
     screening.append(element('h2', '筛查记录'));
     for (const item of report.screening.assessments) {
-      screening.append(element('p', item.review_id + ' · ' + (item.decision === 'flagged' ? '已标记可疑' : '已保留') +
+      screening.append(element('p', item.review_id + ' · ' + (decisionLabels[item.decision] || item.decision) +
         (item.reasons.length ? ' · ' + item.reasons.map(r => reasonLabels[r] || r).join('，') : '')));
     }
     container.append(screening);

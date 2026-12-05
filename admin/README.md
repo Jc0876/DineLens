@@ -106,14 +106,14 @@ does not read arbitrary paths.
 - Bind only to `127.0.0.1`.
 - Do not expose port 8765 through Cloudflare Tunnel or a public reverse proxy.
 - The admin token is sent as `X-Admin-Token`; do not commit `var/admin_env.bat`.
+- Backend `/settings` rejects proxied requests carrying `CF-Connecting-IP`, and the Pages `/api/*` proxy blocks `/api/settings`.
 - `.env`, `.env.*` and `*.local.json` are ignored, and `var/` covers the
   settings file, the admin token launcher and logs.
 - Logs can contain review text; keep the panel local.
 
 ## Next updates
 
-Phase 1 deliberately has no backend start/stop and no tunnel controls. The
-following are the intended next steps.
+Backend process start/stop is intentionally deferred; tunnel controls and frontend deploy are implemented below. The following are the planned and completed follow-up steps.
 
 ### 1. One-click backend start/stop
 
@@ -211,8 +211,8 @@ constructed, so the panel must not imply that changing it is hot.
 
 ### 6. Frontend deploy (implemented)
 
-- Run `tunnel.deploy_frontend(dry_run=True)` first and show the git status/diff.
-- Require explicit confirmation before commit/push.
+- Run `tunnel.deploy_frontend(dry_run=True)` first and show the git status/diff for frontend deploy paths (`web/` and `functions/`, or configured `deploy_paths`).
+- Require explicit confirmation before commit/push; unrelated dirty files outside the frontend paths are reported and not staged.
 - Show the Pages URL and last commit; do not expose repository credentials.
 - The panel exposes `POST /api/deploy`; the UI shows the Pages URL, branch and last commit above the preview/deploy buttons.
 

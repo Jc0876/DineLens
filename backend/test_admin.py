@@ -82,3 +82,39 @@ class AdminPanelTests(unittest.TestCase):
                 self.assertFalse(state["running"])
                 self.assertTrue(state["ok"])
                 self.assertIn("started from test", state["output"])
+
+    def test_deploy_frontend_scopes_git_add_to_frontend_paths(self):
+        import io
+        import tempfile
+        from contextlib import redirect_stdout
+        from pathlib import Path
+        from types import SimpleNamespace
+        from tools import tunnel as core
+
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            (repo / ".git").mkdir()
+            (repo / "web").mkdir()
+            (repo / "functions").mkdir()
+            calls = []
+
+            def fake_git(args, cwd, timeout=180):
+                calls.append(args)
+                if args[:2] == ["status", "--porcelain"] and "--" in args:
+                    return SimpleNamespace(returncode=0, stdout=" M web/report.js\n", stderr="")
+                if args == ["status", "--porcelain"]:
+                    return SimpleNamespace(returncode=0, stdout=" M web/report.js\n M backend/app.py\n", stderr="")
+                if args[:2] == ["rev-list", "--count"]:
+                    return SimpleNamespace(returncode=0, stdout="0\n", stderr="")
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            cfg = {"repo_dir": str(repo), "web_dir": "web", "pages_url": "https://example.pages.dev"}
+            buf = io.StringIO()
+            with patch.object(core, "load_deploy", return_value=cfg), \
+                    patch.object(core, "_git", side_effect=fake_git), \
+                    redirect_stdout(buf):
+                ok = core.deploy_frontend(dry_run=False, message="test deploy")
+            self.assertTrue(ok)
+            self.assertIn(["add", "-A", "--", "web", "functions"], calls)
+            self.assertIn(["commit", "-m", "test deploy", "--", "web", "functions"], calls)
+            self.assertIn("非前端目录改动", buf.getvalue())

@@ -33,9 +33,9 @@ API 搜索要求餐厅名称和城市。百度浏览器搜索在没有 `BAIDU_AK
 python main.py reviews --source amap --poi-id B023B09325 --headed
 ```
 
-后台默认复用仓库的 `browser-profile/`，也可设置 `DINELENS_BROWSER_PROFILE`。本机验证使用 `var/validation/probe-profile`，可将该目录的绝对路径配置为 `DINELENS_BROWSER_PROFILE` 复用已完成的登录与验证。后台遇到验证、来源故障或无可用评论时进入 `needs_operator`，页面显示处理原因。每次最多处理 200 条采集结果，临时浏览器响应文件在采集结束时清理。
+后台默认复用仓库的 `browser-profile/`，也可设置 `DINELENS_BROWSER_PROFILE`。浏览器搜索与后台采集通过进程内按目录隔离的互斥锁串行访问同一 profile，避免 Chromium `user_data_dir` 锁冲突（搜店等待超时会提示稍后重试，采集等待期间仍响应取消）。本机验证使用 `var/validation/probe-profile`，可将该目录的绝对路径配置为 `DINELENS_BROWSER_PROFILE` 复用已完成的登录与验证。后台遇到验证、来源故障或无可用评论时进入 `needs_operator`，页面显示处理原因。每次最多处理 200 条采集结果，临时浏览器响应文件在采集结束时清理。
 
-既有 `out/.../reviews.jsonl` 可以通过分析 CLI 处理。
+既有 `out/.../reviews.jsonl` 可以通过分析 CLI 处理（可选 `--embedding-model` 启用本地向量模型参与相似度观察分析）。
 
 ```powershell
 python -m backend.manage analyse out/example/reviews.jsonl --source amap --poi-id B023B09325 --store 楼外楼 --city 杭州 --output out/example/report.json
@@ -43,7 +43,7 @@ python -m backend.manage analyse out/example/reviews.jsonl --source amap --poi-i
 
 ## 分析与评分
 
-默认 `DINELENS_ANALYSIS_MODE=rules` 使用明确的促销模式筛查、英文 VADER 和中文领域词典。每条保留评论可包含多个方面及混合情感。摘要仅抽取实际文本，每段引用返回评论标识和 Unicode 码点位置。报告展示数量、筛查原因、评分资格、分布、原文引用、数据哈希及算法版本。
+默认 `DINELENS_ANALYSIS_MODE=rules` 使用明确的促销模式筛查、英文 VADER 和中文领域词典（支持常见否定结构与原文精确偏移）。每条保留评论可包含多个方面及混合情感。摘要仅抽取实际文本，每段引用返回评论标识和 Unicode 码点位置。报告展示数量、筛查原因、评分资格、分布、原文引用、数据哈希及算法版本；私有报告另附第一阶段混合分析观察字段 `hybrid_analysis`（`review_signals.py` / `review_similarity.py` / `review_anomalies.py`，当前为 `mode=observe`，不改变自动决策与评分资格，详见 `docs/hybrid_review_analysis_phase1.md`）。
 
 设置以下变量可以使用本地 Ollama 模型。模型须事先安装，模型名可替换为团队实际选定的名称。
 
@@ -104,7 +104,7 @@ X-Admin-Token: <DINELENS_ADMIN_TOKEN>
 {"llm_enabled": true, "llm_model": "qwen2.5:3b", "llm_url": "http://127.0.0.1:11434"}
 ```
 
-`DINELENS_ADMIN_TOKEN` 未配置时，两个接口返回 403。`DINELENS_LLM_ENABLED=true` 或旧的 `DINELENS_ANALYSIS_MODE=ollama` 只作为**默认值**；如果 `settings.json` 已存在，以文件为准。开关按任务启动时读取，修改后对之后创建的任务生效。
+`DINELENS_ADMIN_TOKEN` 未配置时，两个接口返回 403；带有 `CF-Connecting-IP` 的公网隧道请求也会被直接拒绝（仅允许本地调用）。`DINELENS_LLM_ENABLED=true` 或旧的 `DINELENS_ANALYSIS_MODE=ollama` 只作为**默认值**；如果 `settings.json` 已存在，以文件为准。开关按任务启动时读取，修改后对之后创建的任务生效。
 
 ## 本地控制面板与日志
 
@@ -114,6 +114,7 @@ X-Admin-Token: <DINELENS_ADMIN_TOKEN>
 
 - 后端、本地 `/web/analysis.html`、Cloudflare Tunnel、Pages、LLM、SQLite 和 Git 状态；
 - LLM 开关/模型/URL 的保存与真实 screening 测试；
+- 隧道启停/重启/守护模式、档案与端口切换、本地服务启停及前端部署预览/确认；
 - 后端、隧道、Admin 日志查看和最近失败任务。
 
 后端自身的控制/日志接口：
@@ -140,10 +141,10 @@ X-Admin-Token: <DINELENS_ADMIN_TOKEN>
 | --- | --- | --- | --- |
 | GET | `/` | 200 | 健康检查 |
 | GET | `/status` | 200 | worker、队列和任务计数（本地面板/监控用） |
-| GET | `/settings` | 200 | 读取 LLM 开关、模型和 URL（需 admin token） |
-| PUT | `/settings` | 200 | 更新 LLM 设置（需 admin token；对新任务生效） |
+| GET | `/settings` | 200 | 读取 LLM 开关、模型和 URL（需 admin token，仅本地访问） |
+| PUT | `/settings` | 200 | 更新 LLM 设置（需 admin token，仅本地访问；对新任务生效） |
 | POST GET | `/owner-session` | 201 或 200 | 建立或读取匿名会话 |
-| GET | `/branches?q=名称&city=城市&source=amap` | 200 | 搜索分店，可附 `city_code` |
+| GET | `/branches?q=名称&city=城市&source=amap` | 200 | 搜索分店，可附 `city_code`（需匿名会话，每分钟限流 20 次） |
 | POST | `/jobs` | 201 | 创建任务，可带 `Idempotency-Key` |
 | GET | `/jobs` | 200 | 当前所有者的任务列表 |
 | GET | `/jobs/{id}` | 200 | 查询任务与已有结果 |
@@ -165,7 +166,7 @@ X-Admin-Token: <DINELENS_ADMIN_TOKEN>
 
 分析页面每 10 秒轮询站内报告通知，切回页面时立即刷新。通知按匿名所有者隔离，支持已读状态和分页。读取通知时从已提交报告补齐缺失事件，每份报告唯一一条。通知写入在独立事务中执行，失败后下一次轮询重试，已完成的报告保持可读。删除历史会同时移除通知，报告过期后通知停止展示。
 
-常见错误为 401 会话缺失或过期、403 来源或 CSRF 校验失败、404 资源不可访问、409 幂等或终态冲突、422 输入无效、429 会话创建频率过高、503 搜索来源不可用。
+常见错误为 401 会话缺失或过期、403 来源/CSRF/本地管理校验失败、404 资源不可访问、409 幂等或终态冲突、422 输入无效、429 会话创建或分店搜索频率过高（隧道转发场景按 `CF-Connecting-IP` 分桶）、503 搜索来源不可用。
 
 ## 持久化 取消与维护
 
@@ -188,13 +189,13 @@ python -m backend.manage retry JOB_ID --reason "已完成来源验证"
 ## 验证
 
 ```powershell
-# default: 60 passed, 2 skipped (browser and live model are opt-in)
+# default: 99 passed, 14 skipped (browser and live model/embedding tests are opt-in)
 python -m pytest -q
 
-# browser E2E
+# browser E2E (including standalone recovery page in web/guangxiang/)
 $env:DINELENS_BROWSER_TESTS='1'
 $env:DINELENS_BROWSER_CHANNEL='msedge'
-python -m pytest backend/test_browser.py -q
+python -m pytest backend/test_browser.py backend/test_guangxiang_frontend.py -q
 
 # real local Ollama regression
 $env:DINELENS_OLLAMA_TESTS='1'
@@ -203,4 +204,4 @@ $env:DINELENS_OLLAMA_URL='http://127.0.0.1:11434'
 python -m pytest backend/test_local_model_live.py -q
 ```
 
-默认测试不会启动浏览器或调用本机模型，因此是 2 skipped；单独开启后，真实 7B 模型测试为 1 passed + 6 subtests（本机 2026-11-15 结果）。浏览器测试使用真实页面、API、分析和数据库，并在采集边界注入固定样本。可选择 `chrome` 或安装 Playwright Chromium 后调整测试启动通道。测试、算法指标及真实来源检查记录位于 `docs/personal_delivery.md` 和 `docs/validation/`。
+默认测试不会启动浏览器或调用本机模型，因此跳过 14 项（12 个浏览器 E2E 测试 + 1 个本地 Ollama 实时测试 + 1 个本地 embedding 模型测试）；单独开启后，真实 7B 模型测试为 1 passed + 6 subtests（本机 2026-11-15 结果）。浏览器测试使用真实页面、API、分析和数据库，并在采集边界注入固定样本。可选择 `chrome` 或安装 Playwright Chromium 后调整测试启动通道。测试、算法指标及真实来源检查记录位于 `docs/personal_delivery.md`、`docs/hybrid_review_analysis_phase1.md` 和 `docs/validation/`。

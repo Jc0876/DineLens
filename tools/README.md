@@ -104,7 +104,7 @@ Real account credentials (`cert.pem`, `<tunnel-id>.json`) are created by `cloudf
 | Tunnel profiles (accounts) | switch profile, log in to an account, create a tunnel, route DNS |
 | Local service | pick a preset service or type a custom port and click switch to point the tunnel at it; the preset start command is shown below; **Start local service / Stop local service** buttons run that command or stop the process listening on the port |
 | Tunnel settings | edge IP version (auto / IPv4 / IPv6); takes effect after a restart |
-| Frontend deploy | one click commits and pushes the repository; Cloudflare Pages (connected to the repo) builds the `web/` folder automatically; shows and opens the Pages address |
+| Frontend deploy | one click commits and pushes frontend deploy paths (`web/` and `functions/`, without staging unrelated backend edits); Cloudflare Pages builds the `web/` folder automatically; shows and opens the Pages address |
 | Log area | live view of `tunnel.log`, auto-refresh toggle |
 
 ## 5. Command Line Usage
@@ -122,7 +122,7 @@ python tunnel.py watch           :: guard mode (auto reconnect)
 python tunnel.py open            :: open the public URL in a browser
 python tunnel.py start-local     :: start the local service using the preset start_cmd
 python tunnel.py stop-local      :: stop the process listening on the active profile's port
-python tunnel.py deploy          :: commit & push the repo (Pages auto-deploys); add --dry-run to preview
+python tunnel.py deploy          :: commit & push frontend paths (`web/`, `functions/`) for Pages auto-deploy; add --dry-run to preview
 
 python tunnel.py profiles        :: list tunnel profiles
 python tunnel.py use <name>      :: switch the active profile
@@ -138,6 +138,7 @@ python tunnel.py route-dns <name> <domain>       :: add a DNS route to a tunnel
 | `tunnels.json` | no (git-ignored) | personal tunnel profiles; created and maintained by the tool |
 | `services.json` | no (git-ignored) | local service presets; an entry may carry a `start_cmd` that the tool offers to run when the port is not listening |
 | `configs/` | no (git-ignored) | cloudflared configs generated from profiles; delete-safe, regenerated automatically |
+| `deploy.json` | no (git-ignored) | frontend deploy configuration (`repo_dir`, `web_dir`, optional `deploy_paths`, `pages_url`) |
 | `tunnel_state.json` | no (git-ignored) | runtime state (last process PID); created automatically |
 | `tunnel.log` | no (git-ignored) | tunnel runtime log |
 
@@ -156,10 +157,12 @@ One-time setup in the Cloudflare dashboard:
 2. Build command: *(empty)*; **Build output directory: `web`**;
 3. Deploy, then add your subdomain under **Custom domains**.
 
-Afterwards, publishing is one click: **Deploy frontend** in the GUI (or
-`python tunnel.py deploy`) commits and pushes the repository, and Pages rebuilds
-automatically. Copy `deploy.example.json` to `deploy.json` and set `pages_url` to your
-Pages address; use `--dry-run` to preview what would be committed.
+Afterwards, publishing is one click: **Deploy frontend** in the GUI / admin panel (or
+`python tunnel.py deploy`) stages and commits only the frontend deploy paths (`web/` and
+`functions/` by default, or `deploy_paths` in `deploy.json`) and pushes to trigger Pages
+rebuilds, leaving unrelated working-tree changes untouched. Copy `deploy.example.json` to
+`deploy.json` and set `pages_url` to your Pages address; use `--dry-run` to preview what
+would be committed.
 
 ## 8. FAQ
 

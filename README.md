@@ -9,9 +9,10 @@ This document describes how the program is built and how to use it.
 Double-click `start_all.bat` to start the backend (if it is not already running),
 the local-only control panel on `127.0.0.1:8765`, and an Edge app window. The
 panel shows backend, local web, tunnel, Pages, LLM and database status, exposes
-the LLM switch/model settings, and tails backend/admin/tunnel logs.
+the LLM switch/model settings, tunnel controls (start/stop/restart/guard/profile/port),
+frontend deploy preview/confirm, and tails backend/admin/tunnel logs.
 
-It is intentionally local-only and does not expose tunnel or backend start/stop
+It is intentionally local-only and does not expose backend process start/stop
 controls. See [`admin/README.md`](admin/README.md) for the admin token setup.
 
 ---
@@ -107,7 +108,7 @@ A companion manager for exposing the app from a home computer through **Cloudfla
 - multi-profile support — each profile stores tunnel name, domain, credentials path, local port and edge settings; per-profile cloudflared configs are generated automatically at start;
 - start/stop/restart, local-service switching, status dashboard, end-to-end self-check, log viewer, and a guard mode that reconnects automatically.
 
-The local control panel reads the same tunnel profile and shows tunnel status plus a public self-check; start/stop/guard remain in the Tunnel Manager until Phase 3. See [`tools/README.md`](tools/README.md) for setup and usage.
+- The local control panel also integrates tunnel start/stop/restart, guard mode, profile/port switching, local service controls, public self-check, and frontend deploy preview/confirm (`web/` and `functions/` only). See [`admin/README.md`](admin/README.md) and [`tools/README.md`](tools/README.md) for setup and usage.
 
 ## Repository Layout
 
@@ -123,10 +124,15 @@ DineLens/
 │   ├── app.py
 │   ├── job_manager.py
 │   ├── analysis.py
+│   ├── review_signals.py    # Phase 1 hybrid observation signals
+│   ├── review_similarity.py # lexical + optional embedding similarity
+│   ├── review_anomalies.py  # distribution/window/author anomaly stats
 │   ├── settings.py
 │   ├── screening.py
 │   ├── logging_setup.py
 │   └── README.md
+├── functions/               # Cloudflare Pages /api/* proxy function
+├── web/                     # static frontend (analysis, report, guangxiang/)
 ├── admin/                   # local-only control panel (127.0.0.1:8765)
 │   ├── server.py
 │   ├── services/
@@ -139,7 +145,7 @@ DineLens/
 │   ├── README.md
 │   └── *.example.json
 ├── config.example.json      # copy to config.json for official API keys
-├── requirements.txt         # requests, playwright, fastapi, uvicorn
+├── requirements.txt         # requests, playwright, fastapi, uvicorn, pydantic, vaderSentiment
 └── LICENSE
 ```
 
@@ -192,10 +198,10 @@ The control panel is local-only and requires `DINELENS_ADMIN_TOKEN`.
 ## Roadmap
 
 - **Phase 1 — Data pipeline** (done): search, collection, de-duplication, export.
-- **Phase 2 — Analysis engine**: rules-first screening with optional Ollama for `uncertain` reviews, constrained source quotations and real-model regression tests. Public sentiment benchmark results are recorded in `docs/validation/`; screening quality evaluation still awaits independently annotated reviews.
+- **Phase 2 — Analysis engine**: rules-first screening with optional Ollama for `uncertain` reviews, constrained source quotations, Phase 1 hybrid observation signals (`hybrid_analysis`, `mode=observe`, optional `--embedding-model`), and real-model regression tests. Public sentiment benchmark results are recorded in `docs/validation/`; screening quality evaluation still awaits independently annotated reviews.
 - **Phase 3 — Scoring & report**: weighted scoring, uncertainty bounds and explainable report pages implemented.
-- **Phase 4 — Web application**: persistent jobs, three-stage cancellation, private history and controlled sharing integrated. Live source verification, production deployment and independent screening evaluation remain team integration work.
-- **Phase 5 — Local operations**: local-only control panel with backend/frontend/tunnel/Pages/LLM/database status, rotating backend/admin logs, tunnel-log viewing, and the optional LLM switch. A supervised one-click backend start/stop, tunnel controls, job retry and deploy actions are the next admin-panel steps.
+- **Phase 4 — Web application**: persistent jobs, three-stage cancellation, private history, controlled sharing, and a standalone error-recovery page (`web/guangxiang/analysis.html`) integrated. Live source verification, production deployment and independent screening evaluation remain team integration work.
+- **Phase 5 — Local operations**: local-only control panel with backend/frontend/tunnel/Pages/LLM/database status, tunnel controls and guard mode, frontend deploy preview/confirm, rotating backend/admin logs, tunnel-log viewing, and the optional LLM switch. Supervised one-click backend start/stop and online job retry/diagnostics are the next admin-panel steps.
 
 ## Data & Compliance
 

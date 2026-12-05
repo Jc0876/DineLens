@@ -7,6 +7,7 @@ import threading
 import time
 
 _DEPLOY_LOCK = threading.Lock()
+_STDOUT_LOCK = threading.Lock()
 
 _ACTION_LOCK = threading.Lock()
 _ACTION_STATE = {"running": False, "action": "", "ok": None, "output": "",
@@ -91,7 +92,7 @@ def _run_deploy(dry_run: bool, message: str | None = None) -> dict:
         return {"ok": False, "output": "已有部署操作正在进行，请等待完成。"}
     try:
         output = io.StringIO()
-        with contextlib.redirect_stdout(output):
+        with _STDOUT_LOCK, contextlib.redirect_stdout(output):
             try:
                 ok = bool(_core().deploy_frontend(dry_run=dry_run, message=message))
             except Exception as exc:
@@ -112,7 +113,7 @@ def deploy_run(message: str | None = None) -> dict:
 
 def _capture(function, *args, **kwargs) -> dict:
     output = io.StringIO()
-    with contextlib.redirect_stdout(output):
+    with _STDOUT_LOCK, contextlib.redirect_stdout(output):
         try:
             ok = bool(function(*args, **kwargs))
         except Exception as exc:
@@ -193,7 +194,7 @@ def _action_worker(action: str, name: str | None, port: int | None):
     output = io.StringIO()
     ok = False
     try:
-        with contextlib.redirect_stdout(output):
+        with _STDOUT_LOCK, contextlib.redirect_stdout(output):
             if action == "start":
                 ok = bool(core.start_tunnel(silent=True))
             elif action == "stop":
@@ -260,7 +261,7 @@ def _guard_loop():
         try:
             if not core.tunnel_running():
                 sink = io.StringIO()
-                with contextlib.redirect_stdout(sink):
+                with _STDOUT_LOCK, contextlib.redirect_stdout(sink):
                     core.start_tunnel(silent=True)
                 with _GUARD_LOCK:
                     _GUARD_STATE["restarts"] += 1

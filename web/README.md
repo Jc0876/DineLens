@@ -22,7 +22,8 @@ DineLens/
     ├── analysis.html           # branch search, analysis and private history
     ├── report.html             # report evidence and read-only sharing
     ├── api.js                  # owner session and CSRF handoff
-    └── jobs-demo.html          # minimal job list + three-stage cancel demo
+    ├── jobs-demo.html          # minimal job list + three-stage cancel demo
+    └── guangxiang/             # standalone error-recovery analysis page (see guangxiang/README.md)
 ```
 
 > Cloudflare requirement: the `/functions` directory lives at the **root of the
@@ -58,6 +59,10 @@ DineLens/
   more environment variables, `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`;
   the function attaches them to the proxied request so only it can pass. Direct
   browser visits to the backend hostname are then blocked by Cloudflare.
+- **Proxy hardening**: `functions/api/[[path]].js` rejects path traversal (`..`,
+  backslashes, malformed encoding), locks the target URL strictly to `BACKEND_URL`'s
+  origin so Access credentials can never be redirected elsewhere, and blocks public
+  access to `/api/settings` (HTTP 403).
 - The minimal demo calls `/api/jobs` and `/api/jobs/{id}/cancel`. The Function
   strips the `/api` prefix, so the FastAPI app exposes `/jobs` and
   `/jobs/{id}/cancel`. The frontend uses relative paths (`/api/...`) and does not
@@ -69,5 +74,6 @@ DineLens/
   `DINELENS_COOKIE_SECURE=true` for HTTPS deployment.
 - `report.html` / `report.js` show `counts.uncertain` and the
   `UNCERTAIN_REVIEWS_EXCLUDED`, `LLM_DISABLED` and `LLM_UNAVAILABLE` warnings;
-  screening assessments label `SUSPICIOUS_PROMOTION`. The behavior is defined in
-  [`backend/README.md`](../backend/README.md#规则筛查与-llm-开关).
+  screening assessments distinguish `retained` (`已保留`), `flagged` (`已标记可疑`)
+  and `uncertain` (`未判定（已排除）`), and label `SUSPICIOUS_PROMOTION`. The behavior
+  is defined in [`backend/README.md`](../backend/README.md#规则筛查与-llm-开关).

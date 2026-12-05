@@ -258,3 +258,14 @@ class IntegrationTests(unittest.TestCase):
                 invalid = client.put("/settings", headers=headers,
                                      json={"llm_enabled": False, "llm_url": "ftp://bad"})
                 self.assertEqual(invalid.status_code, 422)
+                proxied = client.get("/settings", headers={**headers, "CF-Connecting-IP": "203.0.113.9"})
+                self.assertEqual(proxied.status_code, 403)
+
+    def test_branches_requires_session_and_rate_limits(self):
+        app = self.app()
+        with TestClient(app) as client:
+            self.assertEqual(client.get("/branches", params={"q": "Test", "city": "杭州"}).status_code, 401)
+            self.session(client)
+            for _ in range(20):
+                self.assertEqual(client.get("/branches", params={"q": "Test", "city": "杭州"}).status_code, 200)
+            self.assertEqual(client.get("/branches", params={"q": "Test", "city": "杭州"}).status_code, 429)

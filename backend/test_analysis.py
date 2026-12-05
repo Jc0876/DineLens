@@ -231,3 +231,17 @@ class AnalysisTests(unittest.TestCase):
             self.assertEqual(loaded.llm_url, "http://127.0.0.1:11434")
             loaded.update(llm_enabled=False)
             self.assertFalse(Settings(path).llm_enabled)
+
+    def test_chinese_extended_negation_and_duplicate_clause_offsets(self):
+        self.assertEqual(sentiment("味道不是很好"), "negative")
+        self.assertEqual(sentiment("不是很好吃"), "negative")
+        self.assertEqual(sentiment("食材不够新鲜"), "negative")
+        self.assertEqual(sentiment("菜没那么好吃"), "negative")
+        self.assertEqual(sentiment("价格不算贵"), "positive")
+        text = "不错，服务不错，不错"
+        result = AnalysisEngine().analyse([row(text, "5")], BRANCH)
+        aspects = result["screening"]["assessments"][0]["aspects"]
+        starts = [item["start"] for item in aspects]
+        self.assertEqual(len(starts), len(set(starts)))
+        for item in aspects:
+            self.assertEqual(text[item["start"]:item["end"]], "不错" if item["aspect"] == "other" else "服务不错")

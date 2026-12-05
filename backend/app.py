@@ -58,8 +58,33 @@ def create_app(*, database_path=None, collector=None, engine=None, searcher=None
     secure_default = "true" if any(value.startswith("https://") for value in allowed) else "false"
     secure_cookie = os.getenv("DINELENS_COOKIE_SECURE", secure_default).lower() == "true"
     session_requests = defaultdict(deque)
-    session_lock = threading.Lock()
+    branch_requests = defaultdict(deque)
+    rate_lock = threading.Lock()
     settings = Settings()
+
+    def client_ip(request: Request) -> str:
+        host = request.client.host if request.client else "unknown"
+        if host in {"127.0.0.1", "::1"}:
+            forwarded = (request.headers.get("cf-connecting-ip") or "").strip()
+            if forwarded:
+                return forwarded
+        return host
+
+    def check_rate_limit(buckets, key: str, limit: int, window: float = 60.0, detail: str = "Too many requests"):
+        with rate_lock:
+            now = time.monotonic()
+            times = buckets[key]
+            while times and times[0] <= now - window:
+                times.popleft()
+            if len(times) >= limit:
+                raise HTTPException(429, detail, headers={"Retry-After": str(int(window))})
+            times.append(now)
+            if len(buckets) > 2000:
+                stale = [k for k, q in buckets.items() if not q or q[-1] <= now - window]
+                for k in stale:
+                    buckets.pop(k, None)
+                while len(buckets) > 2000:
+                    buckets.pop(next(iter(buckets)))
 
     @asynccontextmanager
     async def lifespan(app):
@@ -112,7 +137,9 @@ def create_app(*, database_path=None, collector=None, engine=None, searcher=None
             raise HTTPException(404, "Resource is not available")
         return value
 
-    def admin(x_admin_token: str | None = Header(default=None)):
+    def admin(request: Request, x_admin_token: str | None = Header(default=None)):
+        if request.headers.get("cf-connecting-ip"):
+            raise HTTPException(403, "Admin endpoints are local-only.")
         expected = os.getenv("DINELENS_ADMIN_TOKEN", "").strip()
         if not expected:
             raise HTTPException(403, "Admin token is not configured.")
@@ -153,17 +180,7 @@ def create_app(*, database_path=None, collector=None, engine=None, searcher=None
         token = request.cookies.get(COOKIE)
         current = storage.owner(token)
         if not current:
-            with session_lock:
-                now = time.monotonic()
-                ip = request.client.host if request.client else "unknown"
-                times = session_requests[ip]
-                while times and times[0] <= now - 60:
-                    times.popleft()
-                if len(times) >= 30:
-                    raise HTTPException(429, "Too many session requests", headers={"Retry-After": "60"})
-                times.append(now)
-                if len(session_requests) > 2000:
-                    session_requests.clear()
+            check_rate_limit(session_requests, client_ip(request), limit=30, window=60.0, detail="Too many session requests")
             token, _, expiry = storage.create_owner()
             response.status_code = 201
             response.set_cookie(COOKIE, token, httponly=True, secure=secure_cookie, samesite="lax", max_age=365 * 86400)
@@ -177,11 +194,12 @@ def create_app(*, database_path=None, collector=None, engine=None, searcher=None
         return {"csrf_token": token_hash("csrf:" + request.cookies[COOKIE]), "expires_at": iso(current["expires_at"])}
 
     @app.get("/branches")
-    def branches(request: Request, q: str = Query(min_length=1, max_length=200),
+    def branches(request: Request, owner_id=Depends(owner), q: str = Query(min_length=1, max_length=200),
                  city: str = Query(min_length=1, max_length=100), source: Literal["amap", "baidu"] = "amap",
                  city_code: str | None = Query(default=None, pattern=r"^\d{1,8}$")):
         if not q.strip() or not city.strip():
             raise HTTPException(422, "餐厅名称和城市不能为空。")
+        check_rate_limit(branch_requests, f"{owner_id}:{client_ip(request)}", limit=20, window=60.0, detail="搜索过于频繁，请稍后再试。")
         try:
             rows = (searcher or search_branches)(q.strip(), city.strip(), source, city_code=city_code)
             results = []

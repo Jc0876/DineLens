@@ -343,11 +343,31 @@ def deploy_frontend(dry_run=False, message=None):
         print(f"找不到前端目录: {web}")
         return False
 
-    status = _git(["status", "--porcelain"], repo)
+    configured_paths = cfg.get("deploy_paths")
+    if isinstance(configured_paths, list) and configured_paths:
+        deploy_paths = [str(p).strip() for p in configured_paths if str(p).strip()]
+    else:
+        try:
+            web_rel = web.resolve().relative_to(repo.resolve()).as_posix()
+        except ValueError:
+            print(f"前端目录不在仓库内: {web}")
+            return False
+        deploy_paths = [web_rel]
+        if (repo / "functions").exists() and "functions" not in deploy_paths:
+            deploy_paths.append("functions")
+
+    status = _git(["status", "--porcelain", "--", *deploy_paths], repo)
     if status is None:
         print("无法执行 git，请确认已安装 Git 并加入 PATH")
         return False
     changes = [line for line in status.stdout.splitlines() if line.strip()]
+
+    all_status = _git(["status", "--porcelain"], repo)
+    other_changes = []
+    if all_status is not None:
+        frontend_set = set(changes)
+        other_changes = [line for line in all_status.stdout.splitlines()
+                         if line.strip() and line not in frontend_set]
 
     ahead = 0
     rev = _git(["rev-list", "--count", "@{u}..HEAD"], repo)
@@ -355,31 +375,33 @@ def deploy_frontend(dry_run=False, message=None):
         ahead = int(rev.stdout.strip())
 
     print(f"仓库: {repo}")
-    print(f"前端目录: {web}")
-    print(f"未提交改动: {len(changes)} 处 | 未推送提交: {ahead} 个")
+    print(f"部署路径: {', '.join(deploy_paths)}")
+    print(f"未提交前端改动: {len(changes)} 处 | 未推送提交: {ahead} 个")
     for line in changes[:20]:
         print("   ", line)
+    if other_changes:
+        print(f"提示: 另有 {len(other_changes)} 处非前端目录改动，本次不会提交。")
 
-    diff = _git(["diff", "HEAD", "--stat", "--no-color"], repo)
+    diff = _git(["diff", "HEAD", "--stat", "--no-color", "--", *deploy_paths], repo)
     if diff is not None and diff.stdout.strip():
         print("diff 统计:")
         print(diff.stdout.rstrip())
 
     if not changes and ahead == 0:
-        print("没有需要部署的内容（工作区干净且已与远端同步）")
+        print("没有需要部署的内容（前端目录干净且已与远端同步）")
         return True
 
     if dry_run:
-        print("dry-run: 以上是将要提交/推送的内容，未做任何改动")
+        print("dry-run: 以上是将要提交/推送的前端内容，未做任何改动")
         return True
 
     if changes:
-        add = _git(["add", "-A"], repo)
+        add = _git(["add", "-A", "--", *deploy_paths], repo)
         if add is None or add.returncode != 0:
             print("git add 失败")
             return False
         msg = message or f"Deploy frontend: update web ({time.strftime('%Y-%m-%d %H:%M:%S')})"
-        commit = _git(["commit", "-m", msg], repo)
+        commit = _git(["commit", "-m", msg, "--", *deploy_paths], repo)
         if commit is None or commit.returncode != 0:
             err = ((commit.stderr or "") if commit else "").strip()
             print(err[:300] or "git commit 失败")

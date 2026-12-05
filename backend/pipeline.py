@@ -1,13 +1,45 @@
 """Connect the existing collection functions to the analysis engine."""
+from contextlib import contextmanager
 from pathlib import Path
 import os
 import tempfile
+import threading
 
 from .analysis import AnalysisEngine
 from .job_manager import JobCancelled, NeedsOperator
 from .local_model import OllamaAssessor
 from .screening import HybridAssessor
 from .settings import Settings
+
+_PROFILE_LOCKS_GUARD = threading.Lock()
+_PROFILE_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _profile_lock(profile_dir: str) -> threading.Lock:
+    key = str(Path(profile_dir).resolve())
+    with _PROFILE_LOCKS_GUARD:
+        lock = _PROFILE_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _PROFILE_LOCKS[key] = lock
+        return lock
+
+
+@contextmanager
+def browser_profile_lock(profile_dir: str, *, cancel_check=None, timeout: float | None = None):
+    """Serialize Playwright persistent-context access to the same profile directory."""
+    lock = _profile_lock(profile_dir)
+    if cancel_check is not None:
+        while not lock.acquire(timeout=0.2):
+            cancel_check()
+    else:
+        acquired = lock.acquire(timeout=timeout) if timeout is not None else lock.acquire()
+        if not acquired:
+            raise NeedsOperator("浏览器正在执行其他采集任务，请稍后再试。")
+    try:
+        yield
+    finally:
+        lock.release()
 
 
 class Collector:
@@ -18,24 +50,26 @@ class Collector:
             raise NeedsOperator("请先搜索并确认城市和具体分店，再创建分析任务。")
         from fetchers import browser_fetch
         cancel_check()
+        profile_dir = os.getenv("DINELENS_BROWSER_PROFILE", str(Path("browser-profile").resolve()))
         # Browser captures are temporary. The validated comments and report
         # evidence are retained by the backend's configured database policy.
         try:
-            with tempfile.TemporaryDirectory(prefix="dinelens-collect-") as output:
-                common = {"out_dir": Path(output), "headed": False, "max_scroll": 10,
-                          "profile_dir": os.getenv("DINELENS_BROWSER_PROFILE", str(Path("browser-profile").resolve())),
-                          "cancel_check": cancel_check}
-                if job.branch["source"] == "amap":
-                    rows = browser_fetch.fetch_amap(job.branch["id"], **common)
-                elif job.branch["source"] == "baidu":
-                    common.pop("max_scroll")
-                    rows = browser_fetch.fetch_baidu(job.branch["id"], max_pages=10, name=job.store,
-                                                      xy=(job.branch.get("x"), job.branch.get("y")), **common)
-                else:
-                    raise NeedsOperator("不支持这个评论来源。")
-                if not rows:
-                    raise NeedsOperator("来源没有返回可用评论，请核查分店、登录状态及提取规则。")
-                return rows[:200]
+            with browser_profile_lock(profile_dir, cancel_check=cancel_check):
+                cancel_check()
+                with tempfile.TemporaryDirectory(prefix="dinelens-collect-") as output:
+                    common = {"out_dir": Path(output), "headed": False, "max_scroll": 10,
+                              "profile_dir": profile_dir, "cancel_check": cancel_check}
+                    if job.branch["source"] == "amap":
+                        rows = browser_fetch.fetch_amap(job.branch["id"], **common)
+                    elif job.branch["source"] == "baidu":
+                        common.pop("max_scroll")
+                        rows = browser_fetch.fetch_baidu(job.branch["id"], max_pages=10, name=job.store,
+                                                          xy=(job.branch.get("x"), job.branch.get("y")), **common)
+                    else:
+                        raise NeedsOperator("不支持这个评论来源。")
+                    if not rows:
+                        raise NeedsOperator("来源没有返回可用评论，请核查分店、登录状态及提取规则。")
+                    return rows[:200]
         except (JobCancelled, InterruptedError, NeedsOperator):
             raise
         except (Exception, SystemExit) as exc:
@@ -48,9 +82,13 @@ def search_branches(query, city, source, city_code=None):
     config = load_config()
     if source == "baidu" and not config["baidu_ak"] and not city_code:
         raise NeedsOperator("百度浏览器搜索需要城市代码，例如杭州为 179，或配置 BAIDU_AK。")
+    profile_dir = os.getenv("DINELENS_BROWSER_PROFILE", str(Path("browser-profile").resolve()))
+    uses_browser = (source == "amap" and not config["amap_key"]) or (source == "baidu" and not config["baidu_ak"])
     with tempfile.TemporaryDirectory(prefix="dinelens-search-") as output:
-        return search(source, query, city, city_code, False, Path(output), config,
-                      os.getenv("DINELENS_BROWSER_PROFILE", str(Path("browser-profile").resolve())), "auto")
+        if uses_browser:
+            with browser_profile_lock(profile_dir, timeout=15.0):
+                return search(source, query, city, city_code, False, Path(output), config, profile_dir, "auto")
+        return search(source, query, city, city_code, False, Path(output), config, profile_dir, "auto")
 
 
 def configured_engine(settings=None):
