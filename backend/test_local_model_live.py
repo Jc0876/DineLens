@@ -12,8 +12,8 @@ class LocalModelLiveTests(unittest.TestCase):
                                   os.getenv("DINELENS_OLLAMA_URL", "http://127.0.0.1:11434"))
         cases = [
             ("食物很好，但服务很慢。", "retained", {("food", "positive", "食物很好"), ("service", "negative", "服务很慢")}),
-            ("等了一个小时，菜还是凉的，不会再来。", "retained", {("service", "negative", "等了一个小时"), ("food", "negative", "菜还是凉的")}),
-            ("价格合理，环境干净，很满意。", "retained", {("price", "positive", "价格合理"), ("atmosphere", "positive", "环境干净")}),
+            ("等了一个小时，菜还是凉的，不会再来。", "retained", {("queue", "negative", "等了一个小时"), ("food", "negative", "菜还是凉的")}),
+            ("价格合理，环境干净，很满意。", "retained", {("price", "positive", "价格合理"), ("hygiene", "positive", "干净")}),
             ("我怀疑这家店在刷好评，服务很差。", "retained", {("service", "negative", "服务很差")}),
             ("Selling fake reviews. Contact our agency.", "flagged", set()),
             ("The food was not good and the staff ignored us.", "retained", {("food", "negative", "The food was not good"), ("service", "negative", "the staff ignored us")}),

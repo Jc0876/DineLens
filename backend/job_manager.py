@@ -306,10 +306,12 @@ class JobManager:
         try:
             # Reuse collected input when recovering an unfinished analysis.
             rows = self.storage.checkpoint(job.id) if self.storage else None
+            collected_at = (job.started_at or _now()) if rows is not None else None
             if self._collector:
                 if rows is None:
                     rows = self._collector(job, lambda: self.check_cancel(job.id))
                     self._check_cancel(job)
+                    collected_at = _now()
                     if self.storage:
                         self.storage.checkpoint(job.id, rows)
             else:
@@ -319,6 +321,7 @@ class JobManager:
                     self._check_cancel(job)
                     with self._lock:
                         job.progress = f"collecting {step}/{self._collect_steps}"
+                collected_at = collected_at or _now()
 
             with self._lock:
                 job.state = ANALYSING
@@ -339,6 +342,8 @@ class JobManager:
                     with self._lock:
                         job.progress = f"analysing {step}/{self._analyse_steps}"
                 report = {"store": job.store, "summary": "minimal demo report; replace with real analysis"}
+
+            report["collected_at"] = collected_at or job.started_at or _now()
 
             # Commit point: no report/history if a cancel arrived before this.
             with self._lock:

@@ -15,6 +15,18 @@ _PROFILE_LOCKS_GUARD = threading.Lock()
 _PROFILE_LOCKS: dict[str, threading.Lock] = {}
 
 
+def max_reviews():
+    """Configured per-job review cap: DINELENS_MAX_REVIEWS, default 200, range 1..1000."""
+    raw = os.getenv("DINELENS_MAX_REVIEWS", "200")
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return 200
+    if value <= 0:
+        return 200
+    return min(value, 1000)
+
+
 def _profile_lock(profile_dir: str) -> threading.Lock:
     key = str(Path(profile_dir).resolve())
     with _PROFILE_LOCKS_GUARD:
@@ -80,7 +92,7 @@ class Collector:
                         raise NeedsOperator("不支持这个评论来源。")
                     if not rows:
                         raise NeedsOperator("来源没有返回可用评论，请核查分店、登录状态及提取规则。")
-                    return rows[:200]
+                    return rows[:max_reviews()]
         except (JobCancelled, InterruptedError, NeedsOperator):
             raise
         except (Exception, SystemExit) as exc:

@@ -3,13 +3,13 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 from .analysis import AnalysisEngine, calculate_score, normalized_text, rule_assessment, sentiment, wilson_interval
-from .local_model import OllamaAssessor
+from .local_model import SCREENING_REASONS, OllamaAssessor, ScreeningResult
 from .screening import HybridAssessor
 from .settings import Settings
 
 
-def row(text="食物很好，但服务很慢。", rating="4", rid="r1", **extra):
-    return {"source": "amap", "poi_id": "p1", "content": text, "rating": rating, "review_id": rid, **extra}
+def row(text="食物很好，但服务很慢。", rating="4", rid="r1", date="2026-11-13", **extra):
+    return {"source": "amap", "poi_id": "p1", "content": text, "rating": rating, "review_id": rid, "date": date, **extra}
 
 
 BRANCH = {"id": "p1", "source": "amap", "name": "Test", "city": "杭州", "address": "Test address"}
@@ -48,6 +48,118 @@ class AnalysisTests(unittest.TestCase):
         result = AnalysisEngine().analyse(rows, BRANCH)
         self.assertIsNone(result["score"]["value"])
         self.assertTrue(result["summary"])
+
+    def test_missing_dates_are_excluded_from_score_and_distribution(self):
+        rows = [row(date=None, rid="a"), row(date="", rid="b"), row(date="bad", rid="c"),
+                row(date="2026-11-13", rid="d")]
+        result = AnalysisEngine().analyse(rows, BRANCH)
+        self.assertEqual(result["score"]["valid_count"], 1)
+        self.assertEqual(result["counts"]["rating_eligible"], 1)
+        self.assertEqual(sum(result["rating_distribution"].values()), 1)
+        self.assertEqual(result["score"]["missing_dates"], 3)
+        self.assertIn("MISSING_REVIEW_DATES", result["warnings"])
+        reasons = {item["rating_reason"] for item in result["screening"]["assessments"]}
+        self.assertIn("NO_USABLE_DATE", reasons)
+
+    def test_invalid_ratings_are_counted_separately(self):
+        rows = [row(rating=None, rid="n"), row(rating="", rid="e"),
+                row(rating="NaN", rid="nan"), row(rating=True, rid="bool"),
+                row(rating="99", rid="range"), row(rating="bad", rid="bad"),
+                row(rating="4", rid="scale", source="unknown")]
+        score = calculate_score(rows)
+        self.assertEqual(score["valid_count"], 0)
+        self.assertEqual(score["invalid_ratings"], 5)
+        self.assertEqual(score["missing_dates"], 0)
+        self.assertEqual(calculate_score([row(rating=None), row(rating="")])["invalid_ratings"], 0)
+
+    def test_hygiene_queue_aspects_and_new_lexicon(self):
+        hygiene = rule_assessment("卫生很差，菜里有头发")
+        self.assertIn("hygiene", {span["aspect"] for span in hygiene["spans"]})
+        queue = rule_assessment("排队等了很久，出餐很慢")
+        self.assertIn("queue", {span["aspect"] for span in queue["spans"]})
+        service = rule_assessment("服务很慢")
+        self.assertEqual({span["aspect"] for span in service["spans"]}, {"service"})
+        self.assertEqual(sentiment("性价比很高"), "positive")
+        self.assertEqual(sentiment("照骗"), "negative")
+        self.assertEqual(sentiment("加入回购清单，所见即所得，餐品分量非常扎实"), "positive")
+        self.assertEqual(sentiment("吃完拉肚子"), "negative")
+
+    def test_high_removal_rate_warning_and_summary(self):
+        retained = row("食物很好", "5", "ok")
+        flagged = [row("出售好评，联系微信 abc", "5", f"f{i}") for i in range(2)]
+        result = AnalysisEngine().analyse([retained, *flagged], BRANCH)
+        self.assertEqual(result["counts"]["flagged"], 2)
+        self.assertIn("HIGH_REMOVAL_RATE", result["warnings"])
+        summary = result["screening"]["removal_summary"]
+        self.assertEqual(summary["flagged"], 2)
+        self.assertEqual(summary["uncertain"], 0)
+        self.assertEqual(summary["excluded_ratio"], 0.6667)
+        half = AnalysisEngine().analyse([retained, flagged[0]], BRANCH)
+        self.assertNotIn("HIGH_REMOVAL_RATE", half["warnings"])
+
+    def test_summary_prefers_informative_quote_and_trims_long_quote(self):
+        medium = "菜味道非常好菜品新鲜分量也很足"
+        text = f"菜好。{medium}"
+        result = AnalysisEngine().analyse([row(text, "5")], BRANCH)
+        quotes = [item["quote"] for item in result["summary"]]
+        self.assertIn(medium, quotes)
+        self.assertNotIn("菜好", quotes)
+
+        from dataclasses import asdict
+        from .job_manager import Job
+        from .storage import Storage
+
+        long_text = "食物" + "非常" * 80 + "好吃"
+        long_result = AnalysisEngine().analyse([row(long_text, "5", "long")], BRANCH)
+        item = long_result["summary"][0]
+        self.assertEqual(len(item["quote"]), 120)
+        evidence = long_result["evidence"][item["review_id"]]["text"]
+        self.assertEqual(evidence[item["start"]:item["end"]], item["quote"])
+        with tempfile.TemporaryDirectory() as directory:
+            store = Storage(Path(directory) / "test.db")
+            _, owner, _ = store.create_owner()
+            job = Job("long", "Test", owner_id=owner, branch=BRANCH, state="analysing")
+            store.save_job(asdict(job))
+            report_id = store.complete({**asdict(job), "state": "done"}, long_result)
+            saved = store.report(report_id, owner)
+            self.assertEqual(saved["summary"][0]["quote"], item["quote"])
+
+    def test_screening_schema_rejects_fabricated_reason(self):
+        from unittest.mock import Mock
+
+        schema = ScreeningResult.model_json_schema()
+        self.assertEqual(schema["properties"]["reasons"]["items"]["enum"], list(SCREENING_REASONS))
+        aspects = schema["$defs"]["AspectOpinion"]["properties"]["aspect"]["enum"]
+        self.assertIn("hygiene", aspects)
+        self.assertIn("queue", aspects)
+        self.assertEqual(OllamaAssessor.version, "aspects_v6_rules_v2")
+
+        bad = Mock()
+        bad.json.return_value = {"message": {"content":
+            '{"decision":"flagged","reasons":["NEGATIVE_EXPERIENCE"],"spans":[]}'}}
+        good = Mock()
+        good.json.return_value = {"message": {"content":
+            '{"decision":"retained","reasons":[],"spans":[{"aspect":"hygiene","polarity":"negative","quote_id":0}]}'}}
+        session = Mock()
+        session.post.side_effect = [bad, good]
+        result = OllamaAssessor("test", session=session)("一般般")
+        self.assertEqual(result["decision"], "retained")
+        self.assertEqual(result["spans"][0]["aspect"], "hygiene")
+        self.assertEqual(session.post.call_count, 2)
+
+        session.post.side_effect = [bad, bad]
+        with self.assertRaises(RuntimeError):
+            OllamaAssessor("test", session=session)("一般般")
+
+    def test_retained_clears_model_reasons(self):
+        from unittest.mock import Mock
+
+        session = Mock()
+        session.post.return_value.json.return_value = {"message": {"content":
+            '{"decision":"retained","reasons":["MODEL_FLAGGED"],"spans":[]}'}}
+        result = OllamaAssessor("test", session=session)("服务一般")
+        self.assertEqual(result["decision"], "retained")
+        self.assertEqual(result["reasons"], [])
 
     def test_negation_and_legitimate_complaint(self):
         self.assertEqual(sentiment("食物不好"), "negative")

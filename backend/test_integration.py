@@ -121,6 +121,28 @@ class IntegrationTests(unittest.TestCase):
             report = client.get("/reports/" + done["report_id"]).json()
             self.assertEqual(report["score"]["valid_count"], 1)
 
+    def test_report_metadata_and_robots_headers(self):
+        app = self.app()
+        with TestClient(app) as client:
+            headers = self.session(client)
+            created, _ = self.create(client, headers)
+            done = wait(app.state.manager, created["id"])
+            report_id = done["report_id"]
+            own = client.get("/reports/" + report_id)
+            self.assertEqual(own.headers.get("x-robots-tag"), "noindex, nofollow")
+            self.assertTrue(own.json()["collected_at"])
+            self.assertEqual(own.json()["sources"], ["amap"])
+
+            share = client.post(f"/reports/{report_id}/shares", headers=headers).json()
+            bearer = {"Authorization": "Bearer " + share["share_url"].split("=", 1)[1]}
+            shared = client.get("/shared-report", headers=bearer)
+            self.assertEqual(shared.headers.get("x-robots-tag"), "noindex, nofollow")
+            self.assertTrue(shared.json()["collected_at"])
+
+            static = client.get("/web/report.html")
+            self.assertEqual(static.status_code, 200)
+            self.assertEqual(static.headers.get("x-robots-tag"), "noindex, nofollow")
+
     def test_csrf_origin_and_validation(self):
         with TestClient(self.app()) as client:
             self.assertEqual(client.post("/owner-session", headers={"Origin": "https://evil.invalid"}).status_code, 403)

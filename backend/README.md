@@ -34,7 +34,7 @@ python main.py reviews --source amap --poi-id B023B09325 --headed
 python main.py reviews --source meituan --poi-id V_juOewgOpJVJQs8hGn55AI --headed
 ```
 
-后台默认复用仓库的 `browser-profile/`，也可设置 `DINELENS_BROWSER_PROFILE`。浏览器搜索与后台采集通过进程内按目录隔离的互斥锁串行访问同一 profile，避免 Chromium `user_data_dir` 锁冲突（搜店等待超时会提示稍后重试，采集等待期间仍响应取消）。本机验证使用 `var/validation/probe-profile`，可将该目录的绝对路径配置为 `DINELENS_BROWSER_PROFILE` 复用已完成的登录与验证。后台遇到验证、来源故障或无可用评论时进入 `needs_operator`，页面显示处理原因。每次最多处理 200 条采集结果，临时浏览器响应文件在采集结束时清理。
+后台默认复用仓库的 `browser-profile/`，也可设置 `DINELENS_BROWSER_PROFILE`。浏览器搜索与后台采集通过进程内按目录隔离的互斥锁串行访问同一 profile，避免 Chromium `user_data_dir` 锁冲突（搜店等待超时会提示稍后重试，采集等待期间仍响应取消）。本机验证使用 `var/validation/probe-profile`，可将该目录的绝对路径配置为 `DINELENS_BROWSER_PROFILE` 复用已完成的登录与验证。后台遇到验证、来源故障或无可用评论时进入 `needs_operator`，页面显示处理原因。每次默认最多处理 200 条采集结果，可通过 `DINELENS_MAX_REVIEWS` 调整（合法范围 `1..1000`，非法值回退 200）；临时浏览器响应文件在采集结束时清理。
 
 既有 `out/.../reviews.jsonl` 可以通过分析 CLI 处理（可选 `--embedding-model` 启用本地向量模型参与相似度观察分析）。
 
@@ -45,7 +45,7 @@ python -m backend.manage analyse out/meituan/reviews.jsonl --source meituan --po
 
 ## 分析与评分
 
-默认 `DINELENS_ANALYSIS_MODE=rules` 使用明确的促销模式筛查、英文 VADER 和中文领域词典（支持常见否定结构与原文精确偏移）。每条保留评论可包含多个方面及混合情感。摘要仅抽取实际文本，每段引用返回评论标识和 Unicode 码点位置。报告展示数量、筛查原因、评分资格、分布、原文引用、数据哈希及算法版本；私有报告另附第一阶段混合分析观察字段 `hybrid_analysis`（`review_signals.py` / `review_similarity.py` / `review_anomalies.py`，当前为 `mode=observe`，不改变自动决策与评分资格，详见 `docs/hybrid_review_analysis_phase1.md`）。
+默认 `DINELENS_ANALYSIS_MODE=rules` 使用明确的促销模式筛查、英文 VADER 和中文领域词典（支持常见否定结构与原文精确偏移），覆盖 6 个方面（`food` / `service` / `price` / `atmosphere` / `hygiene` / `queue`，其余归 `other`）。每条保留评论可包含多个方面及混合情感。摘要仅抽取实际文本，优先选择 8–40 字有信息量的原句、硬上限 120 字符，每段引用返回评论标识、Unicode 码点位置与完整评论原文 `full_text`（供报告页折叠查看，证据到期后 `quote` 与 `full_text` 同步置空）。报告展示数量、筛查原因与 `removal_summary`、评分资格、分布、原文引用、采集时间 `collected_at`、数据来源 `sources`、数据哈希及算法版本；私有报告另附第一阶段混合分析观察字段 `hybrid_analysis`（`review_signals.py` / `review_similarity.py` / `review_anomalies.py`，当前为 `mode=observe`，不改变自动决策与评分资格，详见 `docs/hybrid_review_analysis_phase1.md`）。
 
 设置以下变量可以使用本地 Ollama 模型。模型须事先安装，模型名可替换为团队实际选定的名称。
 
@@ -55,7 +55,7 @@ $env:DINELENS_OLLAMA_MODEL='qwen2.5:3b'
 $env:DINELENS_OLLAMA_URL='http://127.0.0.1:11434'
 ```
 
-两种模式复用明确促销模式的保守筛查。Ollama 负责保留评论的方面与情感，使用 `/api/chat` 返回 JSON Schema 结构化结果。模型返回的引用编号通过 schema 枚举限制为候选原文片段，后端按编号还原引用并逐字校验。格式或引用错误会提示模型修正一次，再次失败时任务进入失败状态。单次调用超时为 60 秒，取消在当前评论处理后的检查点生效。[Ollama 接口说明](https://docs.ollama.com/api/chat)
+两种模式复用明确促销模式的保守筛查。Ollama 负责保留评论的方面与情感，以及 `uncertain` 评论的二阶段复核（模型版本 `aspects_v6_rules_v2`），使用 `/api/chat` 返回 JSON Schema 结构化结果。筛查理由通过枚举严格限定为 `PROMOTIONAL_REVIEW_OFFER` / `SPAM_OR_IRRELEVANT` / `ORGANIZED_FAKE` / `MODEL_FLAGGED`，保留评论强制清空 `reasons`，避免误标真实差评与平台快捷好评。模型返回的引用编号通过 schema 枚举限制为候选原文片段，后端按编号还原引用并逐字校验。格式或引用错误会提示模型修正一次，再次失败时任务进入失败状态。单次调用超时为 60 秒，取消在当前评论处理后的检查点生效。[Ollama 接口说明](https://docs.ollama.com/api/chat)
 
 本机验证使用项目内的 Windows 便携运行时及模型目录，服务监听 `127.0.0.1:11435`。RTX 4060 通过 Vulkan 执行推理。重新启动该运行时可使用以下命令，随后在另一个终端设置上述 DineLens 变量，将 URL 改为 `http://127.0.0.1:11435`。
 
@@ -70,7 +70,7 @@ $env:OLLAMA_CONTEXT_LENGTH='4096'
 
 其他机器可下载官方 Windows 便携 ZIP 并解压至 `var/ollama-runtime/bin`，或使用已安装的 Ollama。在服务启动后，使用同一 `OLLAMA_HOST` 执行 `ollama pull qwen2.5:3b`。项目运行数据由 `.gitignore` 排除。[Windows 运行说明](https://docs.ollama.com/windows)
 
-默认评分方法 `bayesian_time_v1` 使用 3.5 的参考均值、10 的参考强度及 180 天时间半衰期。无日期记录权重为 1，未来日期年龄按 0 处理。报告返回这些参数、原始均值、有效数量和时间权重总量。`DINELENS_SCORE_METHOD` 还支持 `mean_v1` 和 `bayesian_v1`，可用于对照评估。参数为当前实现默认值，仍需团队用开发数据校准。
+默认评分方法 `bayesian_time_v1` 使用 3.5 的参考均值、10 的参考强度及 180 天时间半衰期。缺少可用日期的评论不计入综合评分与评分分布，单独计入 `missing_dates` 并输出 `MISSING_REVIEW_DATES` 警告（`rating_reason="NO_USABLE_DATE"`）；未来日期年龄按 0 处理；非空但非法/越界/未知量表的评分单独计入 `invalid_ratings`。当去重后超过 50% 的评论被标记或排除时，报告追加 `HIGH_REMOVAL_RATE` 警告。报告返回这些参数、原始均值、有效数量和时间权重总量。`DINELENS_SCORE_METHOD` 还支持 `mean_v1` 和 `bayesian_v1`，可用于对照评估。参数为当前实现默认值，仍需团队用开发数据校准。
 
 有效数字评分为 0 时综合分为 `null`，1 至 4 条提示样本少，至少 5 条标为 `adequate`。报告还单独给出已分类正负面评论中负面比例的 95% Wilson 区间。混合及未知情感单独保留。
 
@@ -164,9 +164,9 @@ X-Admin-Token: <DINELENS_ADMIN_TOKEN>
 
 幂等键在同一匿名所有者下唯一，相同内容返回同一任务，不同内容返回 409。键保留至任务元数据清理。`Location` 返回相对路径 `jobs/{id}`，适配直连和 Pages 前缀。状态轮询只读取结果。
 
-分享创建接口返回绝对 `share_url`、`share_id` 和到期时间。令牌位于 URL fragment，页面通过 Authorization 头读取报告。分享列表只返回元数据。公共响应采用字段白名单，筛查明细与所有者管理信息保留在私有接口。
+分享创建接口返回绝对 `share_url`、`share_id` 和到期时间。令牌位于 URL fragment，页面通过 Authorization 头读取报告。分享列表只返回元数据。公共响应采用字段白名单（包含 `collected_at`、`sources` 与摘要 `full_text`），筛查明细与所有者管理信息保留在私有接口。`/reports/*`、`/shared-report` 与 `/web/report.html` 均返回 `X-Robots-Tag: noindex, nofollow` 响应头，防止搜索引擎收录私有或分享报告。
 
-分析页面每 10 秒轮询站内报告通知，切回页面时立即刷新。通知按匿名所有者隔离，支持已读状态和分页。读取通知时从已提交报告补齐缺失事件，每份报告唯一一条。通知写入在独立事务中执行，失败后下一次轮询重试，已完成的报告保持可读。删除历史会同时移除通知，报告过期后通知停止展示。
+分析页面每 10 秒轮询站内报告通知，切回页面时立即刷新，并支持点击开启可选的浏览器桌面提醒（Browser `Notification` API，按 `report_id` 去重，拒绝或不支持时自动降级为纯站内通知）。通知按匿名所有者隔离，支持已读状态和分页。读取通知时从已提交报告补齐缺失事件，每份报告唯一一条。通知写入在独立事务中执行，失败后下一次轮询重试，已完成的报告保持可读。删除历史会同时移除通知，报告过期后通知停止展示。
 
 常见错误为 401 会话缺失或过期、403 来源/CSRF/本地管理校验失败、404 资源不可访问、409 幂等或终态冲突、422 输入无效、429 会话创建或分店搜索频率过高（隧道转发场景按 `CF-Connecting-IP` 分桶）、503 搜索来源不可用。
 
@@ -191,7 +191,7 @@ python -m backend.manage retry JOB_ID --reason "已完成来源验证"
 ## 验证
 
 ```powershell
-# default: 99 passed, 14 skipped (browser and live model/embedding tests are opt-in)
+# default: 152 passed, 24 skipped (browser and live model/embedding tests are opt-in)
 python -m pytest -q
 
 # browser E2E (including standalone recovery page in web/guangxiang/)
@@ -206,4 +206,4 @@ $env:DINELENS_OLLAMA_URL='http://127.0.0.1:11434'
 python -m pytest backend/test_local_model_live.py -q
 ```
 
-默认测试不会启动浏览器或调用本机模型，因此跳过 14 项（12 个浏览器 E2E 测试 + 1 个本地 Ollama 实时测试 + 1 个本地 embedding 模型测试）；当前全量为 142 passed、14 skipped、25 subtests passed。单独开启后，真实 7B 模型测试为 1 passed + 6 subtests（本机 2026-11-15 结果）。浏览器测试使用真实页面、API、分析和数据库，并在采集边界注入固定样本。可选择 `chrome` 或安装 Playwright Chromium 后调整测试启动通道。测试、算法指标及真实来源检查记录位于 `docs/personal_delivery.md`、`docs/hybrid_review_analysis_phase1.md` 和 `docs/validation/`。
+默认测试不会启动浏览器或调用本机模型，因此跳过 24 项（22 个浏览器 E2E 测试 + 1 个本地 Ollama 实时测试 + 1 个本地 embedding 模型测试）；当前默认测试为 152 passed、24 skipped、29 subtests passed，开启 `DINELENS_BROWSER_TESTS=1` 后为 174 passed、2 skipped、29 subtests passed；单独开启 `DINELENS_OLLAMA_TESTS=1` 使用本机 `qwen2.5:7b` 可全绿通过（1 passed + 6 subtests）。浏览器测试使用真实页面、API、分析和数据库，并在采集边界注入固定样本。可选择 `chrome` 或安装 Playwright Chromium 后调整测试启动通道。测试、算法指标及真实来源检查记录位于 `docs/personal_delivery.md`、`docs/hybrid_review_analysis_phase1.md` 和 `docs/validation/`。

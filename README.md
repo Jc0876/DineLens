@@ -87,10 +87,10 @@ Normalized review fields: `source, store, poi_id, author, rating, date, content,
 - Reviews that match a review-manipulation term plus a contact/offer term are sent to the `SUSPICIOUS_PROMOTION` route as `uncertain`, so legitimate complaints that merely mention fake reviews are not automatically flagged.
 - Local Ollama is optional. When enabled, only `uncertain` reviews go to the model; clear retained/flagged reviews never call it. When disabled or unavailable, uncertain reviews are excluded from scoring and the report, with explicit counts and warnings.
 - The pipeline provides:
-  - promotional / suspicious review screening with reasons;
+  - promotional / suspicious review screening with a strict enum of reasons (`PROMOTIONAL_REVIEW_OFFER`, `SPAM_OR_IRRELEVANT`, `ORGANIZED_FAKE`, `MODEL_FLAGGED`), plus a `HIGH_REMOVAL_RATE` warning when more than half of unique reviews are excluded;
   - positive/negative classification;
-  - aspect tagging (food, service, price, atmosphere);
-  - extractive summarization — the model may only quote original review text, never write new reviews.
+  - aspect tagging (`food`, `service`, `price`, `atmosphere`, `hygiene`, `queue`, plus `other`);
+  - extractive summarization — preferring informative medium-length quotes (8–40 chars, capped at 120 chars), verified verbatim against original review text.
 - See [`backend/README.md`](backend/README.md#规则筛查与-llm-开关) for the exact switch, settings file and report warnings.
 
 ### 5. Scoring
@@ -99,12 +99,12 @@ Normalized review fields: `source, store, poi_id, author, rating, date, content,
   - **Bayesian weighted average** to correct small-sample distortion;
   - **Wilson interval** on the negative-review rate for confidence bounding;
   - **exponential time decay** so recent reviews weigh more.
-- The report shows sample size, rating distribution, representative quotes, and what drives the score.
-- The implemented default is `bayesian_time_v1`. Wilson bounds are reported separately for the negative-review rate. Zero valid ratings produce a null score, and 1–4 ratings carry a low-sample warning. Mean-only and Bayesian-only modes support comparison.
+- The report shows sample size, rating distribution, representative quotes (with collapsible full review text and session-only "disagree" toggles), data sources, collection/analysis timestamps, methodology limitations, and what drives the score. Report and share pages carry `noindex, nofollow` metadata/headers and display scores to 1 decimal place.
+- The implemented default is `bayesian_time_v1`. Reviews without a usable date are excluded from numeric scoring and counted separately (`missing_dates`, `MISSING_REVIEW_DATES`); invalid/out-of-range ratings are counted in `invalid_ratings`. Wilson bounds are reported separately for the negative-review rate. Zero valid ratings produce a null score, and 1–4 ratings carry a low-sample warning. Mean-only and Bayesian-only modes support comparison.
 
 ### 6. Web application and control panel
 
-- The FastAPI service in `backend/` connects the existing collectors to analysis and SQLite persistence. The single-worker queue supports cooperative cancellation while queued, collecting or analysing, checkpoint recovery, private history and revocable read-only sharing.
+- The FastAPI service in `backend/` connects the existing collectors to analysis and SQLite persistence (per-job review cap configurable via `DINELENS_MAX_REVIEWS`, default `200`, range `1..1000`). The single-worker queue supports cooperative cancellation while queued, collecting or analysing, checkpoint recovery, private history, in-app and optional opt-in browser desktop notifications, and revocable read-only sharing.
 - The analysis page's source selector offers AMap, Baidu and Meituan Takeaway; the API accepts `/branches?source=meituan`, and `python -m backend.manage analyse --source meituan` analyses exported JSONL directly.
 - Open `/web/analysis.html` on the local backend, or `analysis.html` on Pages. See [`backend/README.md`](backend/README.md) for session/CSRF handoff, configuration and API details.
 - `admin/` is a local-only control panel on `127.0.0.1:8765` for backend/frontend/tunnel/Pages/LLM/database status, the LLM switch and log tailing. Start it with `start_all.bat`; setup and security notes are in [`admin/README.md`](admin/README.md).

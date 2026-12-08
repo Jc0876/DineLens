@@ -157,9 +157,10 @@ class Storage:
             value = quotes.get(item["review_id"])
             if value:
                 item["quote"] = value["text"][item["start"]:item["end"]]
+                item["full_text"] = value["text"]
                 item["url"] = value["url"]
             else:
-                item.update(quote=None, start=None, end=None, evidence_status="expired")
+                item.update(quote=None, full_text=None, start=None, end=None, evidence_status="expired")
                 expired = True
         if expired:
             data["warnings"] = list(dict.fromkeys([*data["warnings"], "EVIDENCE_EXPIRED"]))
@@ -258,7 +259,7 @@ class Storage:
             data = self._report(conn, row[0]) if row else None
             if not data:
                 return None
-            allowed = ("branch", "generated_at", "counts", "score", "aspects", "summary", "negative_rate_interval", "warnings", "versions", "review_period", "source_mode", "analysis_seconds", "sources", "sentiment_distribution", "rating_distribution")
+            allowed = ("branch", "generated_at", "collected_at", "counts", "score", "aspects", "summary", "negative_rate_interval", "warnings", "versions", "review_period", "source_mode", "analysis_seconds", "sources", "sentiment_distribution", "rating_distribution")
             return {k: data[k] for k in allowed if k in data}
 
     def cleanup(self):

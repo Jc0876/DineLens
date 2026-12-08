@@ -4,7 +4,7 @@ import sqlite3
 import tempfile
 import unittest
 
-from .analysis import AnalysisEngine
+from .analysis import AnalysisEngine, normalized_text
 from .job_manager import Job
 from .storage import Storage
 from .test_analysis import BRANCH, row
@@ -33,6 +33,21 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(len(self.store.history(self.owner)["items"]), 1)
         self.assertTrue(self.store.report(rid, self.owner)["summary"][0]["quote"])
         self.assertIsNone(self.store.report(rid, "another-owner"))
+
+    def test_report_and_share_expose_full_text_and_collected_at(self):
+        job = asdict(Job("job1", "Test", owner_id=self.owner, branch=BRANCH, state="analysing"))
+        self.store.save_job(job)
+        report = AnalysisEngine().analyse([row()], BRANCH)
+        report["collected_at"] = "2026-11-13T12:00:00+08:00"
+        rid = self.store.complete({**job, "state": "done"}, report)
+        own = self.store.report(rid, self.owner)
+        self.assertEqual(own["collected_at"], "2026-11-13T12:00:00+08:00")
+        self.assertEqual(own["summary"][0]["full_text"], normalized_text(row()["content"]))
+        self.assertIn(own["summary"][0]["quote"], own["summary"][0]["full_text"])
+        share = self.store.create_share(rid, self.owner)
+        shared = self.store.shared_report(share["token"])
+        self.assertEqual(shared["collected_at"], "2026-11-13T12:00:00+08:00")
+        self.assertEqual(shared["summary"][0]["full_text"], normalized_text(row()["content"]))
 
     def test_atomic_rollback(self):
         job = asdict(Job("job1", "Test", owner_id=self.owner, state="analysing"))
@@ -71,6 +86,7 @@ class StorageTests(unittest.TestCase):
         data = self.store.report(rid, self.owner)
         self.assertEqual(data["summary"][0]["evidence_status"], "expired")
         self.assertIsNone(data["summary"][0]["quote"])
+        self.assertIsNone(data["summary"][0]["full_text"])
         self.assertIsNone(self.store.checkpoint("job1"))
         self.assertEqual(self.store.cleanup()["evidence"], 1)
         self.now += 300 * 86400

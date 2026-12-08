@@ -73,8 +73,5 @@ DineLens/
   creating an analysis job. API requests use an anonymous HttpOnly cookie and
   CSRF token via `api.js`. Configure `DINELENS_ORIGINS` for the Pages domain and
   `DINELENS_COOKIE_SECURE=true` for HTTPS deployment.
-- `report.html` / `report.js` show `counts.uncertain` and the
-  `UNCERTAIN_REVIEWS_EXCLUDED`, `LLM_DISABLED` and `LLM_UNAVAILABLE` warnings;
-  screening assessments distinguish `retained` (`已保留`), `flagged` (`已标记可疑`)
-  and `uncertain` (`未判定（已排除）`), and label `SUSPICIOUS_PROMOTION`. The behavior
-  is defined in [`backend/README.md`](../backend/README.md#规则筛查与-llm-开关).
+- `analysis.html` / `analysis.js` poll in-app report notifications every 10s (and on tab focus) and provide an opt-in Browser `Notification` desktop alert toggle (`#enable-browser-notify`). Permission is only requested on user click, historical notifications are recorded on first load to avoid alert spam, new notifications deduplicate by `report_id`, and unsupported/denied browsers fall back cleanly to in-app notifications.
+- `report.html` / `report.js` include `<meta name="robots" content="noindex, nofollow">` (paired with `X-Robots-Tag: noindex, nofollow` from the backend), display scores to 1 decimal place, show report metadata (`sources`, `source_mode`, `collected_at`, `generated_at`, `review_period`, and sample counts) and a methodology & limitations section, render all 6 aspects (including `hygiene` and `queue`), and show `UNCERTAIN_REVIEWS_EXCLUDED`, `LLM_DISABLED`, `LLM_UNAVAILABLE`, `HIGH_REMOVAL_RATE` and `MISSING_REVIEW_DATES` warnings. Each evidence item supports collapsible full-text inspection (`<details>`), validated `http`/`https` source links, and a session-only (`sessionStorage`) "disagree" toggle that does not alter stored reports. Screening assessments distinguish `retained` (`已保留`), `flagged` (`已标记可疑`) and `uncertain` (`未判定（已排除）`). The backend contract is defined in [`backend/README.md`](../backend/README.md#规则筛查与-llm-开关).

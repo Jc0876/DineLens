@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, Mock, patch
 
 from .analysis import AnalysisEngine
 from .job_manager import Job, JobCancelled, JobManager, NeedsOperator
-from .pipeline import Collector, search_branches
+from .pipeline import Collector, max_reviews, search_branches
 from .storage import Storage
 from .test_analysis import BRANCH, row
 from .test_integration import FixedCollector, wait
@@ -53,6 +53,24 @@ class PipelineTests(unittest.TestCase):
         for fetch in (fetch_amap, fetch_baidu):
             with self.assertRaises(JobCancelled):
                 fetch("p1", ".", cancel_check=cancel)
+
+    def test_max_reviews_environment_bounds(self):
+        with patch.dict("os.environ", {"DINELENS_MAX_REVIEWS": "5"}):
+            self.assertEqual(max_reviews(), 5)
+        with patch.dict("os.environ", {"DINELENS_MAX_REVIEWS": "1001"}):
+            self.assertEqual(max_reviews(), 1000)
+        for value in ("bad", "0", "-3", ""):
+            with self.subTest(value=value):
+                with patch.dict("os.environ", {"DINELENS_MAX_REVIEWS": value}):
+                    self.assertEqual(max_reviews(), 200)
+        with patch.dict("os.environ", {}, clear=True):
+            self.assertEqual(max_reviews(), 200)
+
+        with patch.dict("os.environ", {"DINELENS_MAX_REVIEWS": "5"}), \
+                patch("fetchers.browser_fetch.fetch_amap",
+                      return_value=[row(rid=str(i)) for i in range(20)]):
+            rows = Collector()(Job("job", "Test", branch=BRANCH), lambda: None)
+            self.assertEqual(len(rows), 5)
 
     def test_meituan_collector_passes_contract(self):
         branch = {"id": "V_poi", "source": "meituan", "name": "美团测试店",

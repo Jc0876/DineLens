@@ -5,6 +5,24 @@ let pollingTimer = null;
 let historyOffset = 0;
 let notificationOffset = 0;
 let loadingNotifications = false;
+let notificationsInitialized = false;
+const seenNotificationIds = new Set();
+const notifiedReportIds = new Set();
+let activeBranchName = '';
+const NOTIFY_KEY = 'dinelens-browser-notify-enabled';
+const browserNotifyButton = document.getElementById('enable-browser-notify');
+const browserNotifyHint = document.getElementById('browser-notify-hint');
+
+function readNotifyPreference() {
+  try {
+    const value = localStorage.getItem(NOTIFY_KEY);
+    return value === null ? true : value === '1';
+  } catch {
+    return true;
+  }
+}
+
+let browserNotifyEnabled = readNotifyPreference();
 
 function textElement(tag, text) {
   const element = document.createElement(tag);
@@ -15,6 +33,80 @@ function textElement(tag, text) {
 function notify(text, error = false) {
   message.textContent = text;
   message.className = error ? 'error' : '';
+}
+
+function saveNotifyPreference() {
+  try {
+    localStorage.setItem(NOTIFY_KEY, browserNotifyEnabled ? '1' : '0');
+  } catch {
+    // private mode: the preference applies to this page session only
+  }
+}
+
+function updateBrowserNotifyUi() {
+  if (!browserNotifyButton || !browserNotifyHint) return;
+  if (typeof Notification === 'undefined') {
+    browserNotifyButton.hidden = true;
+    browserNotifyHint.textContent = '当前浏览器不支持桌面提醒，站内通知仍正常可用';
+    return;
+  }
+  if (Notification.permission === 'denied') {
+    browserNotifyButton.disabled = true;
+    browserNotifyButton.textContent = '浏览器桌面提醒已关闭';
+    browserNotifyHint.textContent = '浏览器桌面提醒已被拒绝，请在浏览器站点设置中开启，站内通知不受影响';
+    return;
+  }
+  browserNotifyButton.disabled = false;
+  if (Notification.permission === 'granted') {
+    browserNotifyButton.textContent = browserNotifyEnabled ? '暂停浏览器桌面提醒' : '开启浏览器桌面提醒';
+    browserNotifyHint.textContent = browserNotifyEnabled ? '已开启桌面提醒；仅提醒新完成的报告。' : '桌面提醒已暂停，站内通知仍正常可用。';
+  } else {
+    browserNotifyButton.textContent = '开启浏览器桌面提醒';
+    browserNotifyHint.textContent = '点击后才会请求浏览器通知权限。';
+  }
+}
+
+async function enableBrowserNotifications() {
+  if (typeof Notification === 'undefined') return;
+  if (Notification.permission === 'denied') {
+    updateBrowserNotifyUi();
+    return;
+  }
+  if (Notification.permission === 'default') {
+    try {
+      await Notification.requestPermission();
+    } catch {
+      // permission request can be rejected by the browser; UI below reflects the state
+    }
+    if (Notification.permission === 'granted') {
+      browserNotifyEnabled = true;
+      saveNotifyPreference();
+    }
+    updateBrowserNotifyUi();
+    return;
+  }
+  browserNotifyEnabled = !browserNotifyEnabled;
+  saveNotifyPreference();
+  updateBrowserNotifyUi();
+}
+
+function showDesktopNotification(reportId, branchName) {
+  if (!reportId || notifiedReportIds.has(reportId)) return;
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted' || !browserNotifyEnabled) return;
+  try {
+    const notification = new Notification('DineLens 报告已完成', {
+      body: (branchName || '餐厅') + '的评论分析报告已生成',
+      tag: 'dinelens-' + reportId,
+    });
+    notifiedReportIds.add(reportId);
+    notification.onclick = () => {
+      window.focus();
+      location.href = 'report.html#report=' + encodeURIComponent(reportId);
+      notification.close();
+    };
+  } catch {
+    // notification failures must never block the notification list or job polling
+  }
 }
 
 async function history(reset = true) {
@@ -50,6 +142,15 @@ async function notifications(reset = true) {
   try {
     const offset = reset ? 0 : notificationOffset;
     const data = await api.request('/notifications?offset=' + offset);
+    const firstLoad = reset && !notificationsInitialized;
+    if (firstLoad) notificationsInitialized = true;
+    for (const entry of data.items) {
+      const isNew = !seenNotificationIds.has(entry.notification_id);
+      seenNotificationIds.add(entry.notification_id);
+      if (isNew && !firstLoad && reset && !entry.read_at && entry.type === 'report_ready') {
+        showDesktopNotification(entry.report_id, entry.branch && entry.branch.name);
+      }
+    }
     const container = document.getElementById('notifications');
     if (reset) container.replaceChildren();
     for (const entry of data.items) {
@@ -99,6 +200,7 @@ async function poll() {
       const link = document.getElementById('report-link');
       link.href = 'report.html#report=' + encodeURIComponent(job.report_id);
       link.hidden = false;
+      showDesktopNotification(job.report_id, (job.branch && job.branch.name) || activeBranchName);
       await history();
       await notifications();
     }
@@ -110,6 +212,7 @@ async function poll() {
 
 async function start(branch, button) {
   button.disabled = true;
+  activeBranchName = branch.name || '';
   try {
     const job = await api.request('/jobs', { method: 'POST',
       headers: { 'Idempotency-Key': crypto.randomUUID() },
@@ -159,6 +262,8 @@ document.getElementById('cancel').addEventListener('click', async () => {
 document.getElementById('refresh-history').addEventListener('click', () => history().catch(error => notify(error.message, true)));
 document.getElementById('more-history').addEventListener('click', () => history(false).catch(error => notify(error.message, true)));
 document.getElementById('more-notifications').addEventListener('click', () => notifications(false));
+if (browserNotifyButton) browserNotifyButton.addEventListener('click', enableBrowserNotifications);
+updateBrowserNotifyUi();
 document.addEventListener('visibilitychange', () => { if (!document.hidden) notifications(); });
 history().catch(error => notify(error.message, true));
 notifications();

@@ -16,12 +16,14 @@ from vaderSentiment.vaderSentiment import SentimentIntensityAnalyzer
 VERSION = "analysis-1.0.0"
 ASPECTS = {
     "food": ("food", "meal", "pizza", "dish", "steak", "burger", "soup", "食物", "味道", "菜", "饭"),
-    "service": ("service", "staff", "waiter", "server", "服务", "店员", "等待"),
+    "service": ("service", "staff", "waiter", "server", "服务", "店员"),
     "price": ("price", "value", "expensive", "cheap", "价格", "性价比", "便宜", "贵"),
     "atmosphere": ("atmosphere", "ambience", "decor", "noisy", "quiet", "环境", "氛围", "安静", "吵"),
+    "hygiene": ("hygiene", "clean", "dirty", "sanitary", "卫生", "干净", "脏", "异物", "头发", "虫", "拉肚子", "腹泻", "止泻", "窜稀", "窜了", "不新鲜", "变质"),
+    "queue": ("queue", "wait", "waiting", "line", "排队", "等位", "等了", "等太久", "等很久", "上菜慢", "出餐慢", "配送慢", "等待"),
 }
-POSITIVE = ("很好", "好吃", "美味", "新鲜", "友好", "热情", "干净", "舒适", "便宜", "实惠", "安静", "不错", "满意", "很棒", "好", "great", "good", "delicious", "fresh", "friendly", "clean", "comfortable", "affordable", "cheap", "excellent", "amazing", "tasty", "lovely", "love")
-NEGATIVE = ("难吃", "很差", "糟糕", "失望", "冷", "慢", "脏", "贵", "吵", "差", "凉的", "凉了", "菜凉", "等了", "等太久", "等很久", "不会再来", "再也不来", "不想再来", "bad", "awful", "terrible", "disappointing", "slow", "rude", "dirty", "expensive", "overpriced", "noisy", "cold", "bland", "stale", "hate")
+POSITIVE = ("很好", "好吃", "美味", "新鲜", "友好", "热情", "干净", "舒适", "便宜", "实惠", "安静", "不错", "满意", "很棒", "好", "great", "good", "delicious", "fresh", "friendly", "clean", "comfortable", "affordable", "cheap", "excellent", "amazing", "tasty", "lovely", "love", "性价比高", "性价比很高", "划算", "赞", "推荐", "分量足", "分量扎实", "所见即所得", "回购")
+NEGATIVE = ("难吃", "很差", "糟糕", "失望", "冷", "慢", "脏", "贵", "吵", "差", "凉的", "凉了", "菜凉", "等了", "等太久", "等很久", "不会再来", "再也不来", "不想再来", "bad", "awful", "terrible", "disappointing", "slow", "rude", "dirty", "expensive", "overpriced", "noisy", "cold", "bland", "stale", "hate", "照骗", "垃圾", "拉肚子", "腹泻", "窜稀", "窜了", "变质", "不新鲜", "漏发", "少发", "难以下咽", "踩雷")
 BREAKS = re.compile(r"[.!?。！？,，;；\n]+|\b(?:but|however|and)\b|但是|不过|但", re.I)
 PROMOTION = re.compile(
     r"^(?:selling|sell|we sell|we offer|buy)\s+(?:fake\s+|positive\s+|5[- ]star\s+)?reviews?\b.{0,200}(?:contact|whatsapp|telegram|dm us)"
@@ -172,15 +174,19 @@ def calculate_score(rows, *, method="bayesian_time_v1", now=None, prior_mean=3.5
     if not all(math.isfinite(v) for v in (prior_mean, prior_strength, half_life_days)) or not 1 <= prior_mean <= 5 or prior_strength <= 0 or half_life_days <= 0:
         raise ValueError("Invalid scoring parameters")
     now = now or datetime.now(timezone.utc)
-    values, weights, missing_dates = [], [], 0
+    values, weights, missing_dates, invalid_ratings = [], [], 0, 0
     for row in rows:
         value = rating_value(row)
         if value is None:
+            if row.get("rating") not in (None, ""):
+                invalid_ratings += 1
             continue
         date = parse_date(row.get("date"))
-        age = max(0, (now - date).total_seconds() / 86400) if date else 0
+        if date is None:
+            missing_dates += 1
+            continue
+        age = max(0, (now - date).total_seconds() / 86400)
         weight = max(1e-12, 2 ** (-age / half_life_days)) if method == "bayesian_time_v1" else 1
-        missing_dates += date is None
         values.append(value)
         weights.append(weight)
     count = len(values)
@@ -193,6 +199,7 @@ def calculate_score(rows, *, method="bayesian_time_v1", now=None, prior_mean=3.5
             "method": method, "scale_min": 1, "scale_max": 5,
             "raw_mean": statistics.mean(values) if values else None,
             "effective_count": sum(weights), "missing_dates": missing_dates,
+            "invalid_ratings": invalid_ratings,
             "parameters": {"prior_mean": prior_mean, "prior_strength": prior_strength, "half_life_days": half_life_days}}
 
 
@@ -330,15 +337,19 @@ class AnalysisEngine:
             assessed_reasons = list(assessed.get("reasons") or [])
             if assessed["decision"] == "uncertain" and not assessed_reasons:
                 assessed_reasons = ["UNCERTAIN"]
-            eligible = assessed["decision"] == "retained" and rating_value(row) is not None
-            if eligible:
-                rating_reason = None
+            eligible = False
+            if assessed["decision"] == "retained":
+                if rating_value(row) is None:
+                    rating_reason = "NO_VALID_NUMERIC_RATING"
+                elif parse_date(row.get("date")) is None:
+                    rating_reason = "NO_USABLE_DATE"
+                else:
+                    eligible = True
+                    rating_reason = None
             elif assessed["decision"] == "flagged":
                 rating_reason = "SCREENED_OUT"
-            elif assessed["decision"] == "uncertain":
-                rating_reason = "SCREENING_UNCERTAIN"
             else:
-                rating_reason = "NO_VALID_NUMERIC_RATING"
+                rating_reason = "SCREENING_UNCERTAIN"
             assessment = {"review_id": rid, "decision": assessed["decision"], "reasons": assessed_reasons, "aspects": [],
                           "rating_eligible": eligible, "rating_reason": rating_reason,
                           "method": assessed.get("method", "rules")}
@@ -382,22 +393,47 @@ class AnalysisEngine:
         for aspect, items in sorted(candidates.items()):
             seen = set()
             for polarity in ("positive", "negative", "mixed", "neutral", "unknown"):
-                choices = sorted((x for x in items if x["polarity"] == polarity), key=lambda x: (len(x["quote"]), x["review_id"]))
-                for item in choices:
-                    if item["quote"].casefold() not in seen:
-                        seen.add(item["quote"].casefold())
-                        summary.append(item)
-                        break
+                choices = [x for x in items
+                           if x["polarity"] == polarity and x["quote"].casefold() not in seen]
+                if not choices:
+                    continue
+                short_enough = [x for x in choices if len(x["quote"]) <= 120]
+                pool = short_enough or choices
+
+                def rank(item):
+                    length = len(item["quote"])
+                    if 8 <= length <= 40:
+                        return (0, abs(length - 18), item["review_id"], item["start"])
+                    if 41 <= length <= 120:
+                        return (1, length, item["review_id"], item["start"])
+                    if length < 8:
+                        return (2, -length, item["review_id"], item["start"])
+                    return (3, length, item["review_id"], item["start"])
+
+                chosen = min(pool, key=rank)
+                if len(chosen["quote"]) > 120:
+                    trimmed = chosen["quote"][:120].rstrip() or chosen["quote"][:120]
+                    chosen = {**chosen, "quote": trimmed, "end": chosen["start"] + len(trimmed)}
+                if chosen["quote"].casefold() in seen:
+                    continue
+                seen.add(chosen["quote"].casefold())
+                summary.append(chosen)
                 if len(seen) == 2:
                     break
         progress("scoring")
         score = calculate_score(retained, method=self.score_method, now=now)
         dates = [d for r in unique.values() if (d := parse_date(r.get("date")))]
+        flagged_count = len(unique) - len(retained) - len(uncertain)
+        excluded_ratio = (flagged_count + len(uncertain)) / len(unique) if unique else 0.0
         warnings = []
         if score["sample_status"] == "none":
             warnings.append("NO_NUMERIC_RATINGS")
         elif score["sample_status"] == "low":
             warnings.append("LOW_RATING_SAMPLE")
+        if score["missing_dates"] > 0:
+            warnings.append("MISSING_REVIEW_DATES")
+        if excluded_ratio > 0.5:
+            warnings.append("HIGH_REMOVAL_RATE")
         if not evidence:
             warnings.append("NO_USABLE_TEXT")
         if not evidence and not score["valid_count"]:
@@ -413,15 +449,19 @@ class AnalysisEngine:
         cancel_check()
         dataset = hashlib.sha256(json.dumps(rows, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
         return {"branch": branch, "counts": {"received": len(rows), "unique": len(unique), "duplicates": len(duplicates), "rejected": len(rejected),
-                "retained": len(retained), "flagged": len(unique) - len(retained) - len(uncertain), "uncertain": len(uncertain),
+                "retained": len(retained), "flagged": flagged_count, "uncertain": len(uncertain),
                 "text_eligible": len(evidence), "rating_eligible": score["valid_count"]},
                 "score": score, "aspects": [{"aspect": a, **{p: c[p] for p in ("positive", "negative", "neutral", "mixed", "unknown")}} for a, c in sorted(aspect_counts.items())],
                 "summary": summary, "screening": {"reason_counts": dict(reasons), "assessments": assessments,
                 "uncertain": len(uncertain),
+                "removal_summary": {"flagged": flagged_count, "uncertain": len(uncertain),
+                                    "duplicates": len(duplicates), "rejected": len(rejected),
+                                    "excluded_ratio": round(excluded_ratio, 4)},
                 "duplicate_records": [{"review_id": rid, "reason": "DUPLICATE_SOURCE_ID_OR_CONTENT_AUTHOR_DATE"} for rid in duplicates],
                 "rejected_records": rejected}, "sentiment_distribution": dict(sentiments),
                 "negative_rate_interval": wilson_interval(sentiments["negative"], sentiments["positive"] + sentiments["negative"]),
-                "rating_distribution": dict(Counter(format(v, "g") for r in retained if (v := rating_value(r)) is not None)),
+                "rating_distribution": dict(Counter(format(v, "g") for r in retained
+                                                     if (v := rating_value(r)) is not None and parse_date(r.get("date")) is not None)),
                 "evidence": evidence, "warnings": warnings,
                 "review_period": {"start": min(dates).isoformat() if dates else None, "end": max(dates).isoformat() if dates else None},
                 "versions": {"pipeline": VERSION, "model": self.model_version, "dataset": dataset,

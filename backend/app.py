@@ -113,6 +113,9 @@ def create_app(*, database_path=None, collector=None, engine=None, searcher=None
         response.headers["Cache-Control"] = "no-store"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["X-Content-Type-Options"] = "nosniff"
+        path = request.url.path
+        if path == "/shared-report" or path == "/reports" or path.startswith("/reports/") or path == "/web/report.html":
+            response.headers["X-Robots-Tag"] = "noindex, nofollow"
         return response
 
     def owner(request: Request):
