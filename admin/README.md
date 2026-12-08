@@ -49,10 +49,17 @@ Manual start:
 
 ## Settings
 
-Editable settings are the LLM switch, model, URL, `num_ctx`, `num_predict` and the
-fallback policy (`exclude` / `retain_with_warning`). They are written through the
-backend's `PUT /settings`, so they take effect for new jobs without restarting the
-backend. The panel also exposes four presets (`rules_only`, `qwen3b_fast`,
+Editable settings include the LLM switch, model, URL, `num_ctx`, `num_predict`,
+the fallback policy (`exclude` / `retain_with_warning`) and the score method
+(`bayesian_time_v1` / `bayesian_v1` / `mean_v1`). These are written through the
+backend's `PUT /settings` and take effect for new jobs without restarting the
+backend.
+
+The same form also exposes retention and origin settings: share/raw/report
+retention, same-branch cache days, allowed origins, secure cookies and the public
+share root URL. `Storage`, CORS and cookie settings are read during startup, so
+the panel marks them as restart-required and shows the pending field list after
+saving. It never claims that these values are hot-reloaded. The panel also exposes four presets (`rules_only`, `qwen3b_fast`,
 `qwen7b_balanced`, `qwen7b_long`) and a one-click benchmark covering screening and
 aspect samples, latency and JSON-failure rate.
 
@@ -72,13 +79,16 @@ All endpoints require `X-Admin-Token` and are bound to the local panel:
 | POST | `/api/backend/restart` | Restart through the supervisor |
 | POST | `/api/backend/guard` | Enable/disable crash restart guard |
 | GET | `/api/settings` | Backend settings, falling back to `var/settings.json` |
-| PUT | `/api/settings` | Save LLM switch/model/URL/num_ctx/num_predict/fallback policy through the backend |
+| PUT | `/api/settings` | Save LLM, score, retention and origin settings through the backend (partial updates are forwarded) |
 | GET | `/api/llm/models` | Ollama model list |
 | POST | `/api/llm/test` | Real screening test with the saved model and generation parameters |
 | GET | `/api/llm/presets` | Available model presets |
 | POST | `/api/llm/benchmark` | One-click screening/aspect benchmark with latency and JSON-failure stats |
 | GET | `/api/logs?source={backend,admin,tunnel}` | Tail a known log |
 | GET | `/api/job-errors` | Recent failed/needs_operator jobs |
+| POST | `/api/jobs/{id}/retry` | Retry a failed/needs_operator job with a reason |
+| GET | `/api/jobs/{id}/events` | Per-job stage timeline |
+| GET | `/api/jobs/{id}/diagnostics` | Redacted diagnostics bundle (`?download=1` for attachment) |
 | POST | `/api/tunnel/test` | Public URL HTTP self-check |
 | GET | `/api/tunnel/control` | Profiles, local services, guard and action state |
 | POST | `/api/tunnel/profile` | Switch the active profile |
@@ -112,7 +122,14 @@ does not read arbitrary paths.
 | `DINELENS_SUPERVISOR_PORT` | `8766` | Local supervisor port |
 | `DINELENS_SUPERVISOR_URL` | `http://127.0.0.1:8766` | Supervisor base URL |
 | `DINELENS_BACKEND_PID_FILE` | `var/backend.pid` | Managed backend PID file |
+| `DINELENS_SCORE_METHOD` | `bayesian_time_v1` | Default score method; hot for new jobs |
+| `DINELENS_SHARE_DAYS` | `30` | Share link retention days |
+| `DINELENS_RAW_DAYS` | `90` | Raw review/checkpoint retention days |
+| `DINELENS_REPORT_DAYS` | `365` | Report retention days |
 | `DINELENS_CACHE_DAYS` | `30` | Same-branch review cache days (0 disables) |
+| `DINELENS_ORIGINS` | local origins | Comma-separated allowed browser origins |
+| `DINELENS_COOKIE_SECURE` | inferred | Force HTTPS-only cookies; defaults to true when an origin uses HTTPS |
+| `DINELENS_WEB_URL` | empty | Public share page root URL; empty uses the request origin |
 | `DINELENS_SOURCE_FALLBACK` | `true` | Automatic fallback between permitted review sources |
 | `DINELENS_LOG_DIR` | `var/logs` | Log directory |
 | `DINELENS_SETTINGS_PATH` | `var/settings.json` | Settings file fallback |
@@ -130,7 +147,7 @@ does not read arbitrary paths.
 
 ## Next updates
 
-Backend process start/stop and the LLM upgrades are implemented. The remaining items below are planned follow-ups.
+Backend process start/stop, job operations, configurable scoring/retention and the LLM upgrades are implemented. The remaining items below are planned follow-ups.
 
 ### 1. One-click backend start/stop (implemented)
 
@@ -194,25 +211,26 @@ Reuse `tools/tunnel.py` rather than the Tkinter layer:
 - The panel exposes `/api/tunnel/*`; profile and service lists omit
   `credentials_file` and `start_cmd`.
 
-### 3. Job operations
+### 3. Job operations (implemented)
 
-- Retry failed / `needs_operator` jobs with a reason (reuse
-  `backend.manage retry` or add an admin-only endpoint).
-- Show per-job timeline instead of only the final error; a `job_events` table is
-  the clean way to store stage transitions.
-- Add a "download diagnostics" bundle: job JSON, recent logs, settings summary,
-  with secrets removed.
+- Failed / `needs_operator` jobs can be retried with a reason; the reason is
+  recorded in `job_events` and a valid checkpoint is reused automatically.
+- `backend/migrations/004_job_events.sql` records every stage transition;
+  the panel shows a per-job timeline instead of only the final error.
+- The diagnostics bundle contains job metadata, the full event timeline, a
+  settings summary and the last 100 backend/admin log lines. Tokens, cookies,
+  API keys and secrets are replaced with `[REDACTED]`.
 
-### 4. Settings beyond LLM
+### 4. Settings beyond LLM (implemented)
 
-Add validated fields for:
-
-- `score_method` (`mean_v1` / `bayesian_v1` / `bayesian_time_v1`);
-- `share_days`, `raw_days`, `report_days`;
-- `DINELENS_ORIGINS`, `DINELENS_COOKIE_SECURE`, `DINELENS_WEB_URL`.
-
-Mark restart-required fields clearly. Retention is read when `Storage` is
-constructed, so the panel must not imply that changing it is hot.
+- `score_method` (`mean_v1` / `bayesian_v1` / `bayesian_time_v1`) is read when a
+  new job starts, so changing it takes effect without a backend restart.
+- `share_days`, `raw_days`, `report_days` and `cache_days` configure `Storage`.
+- `allowed_origins`, `cookie_secure` and `web_url` configure CORS, session cookies
+  and share links.
+- `GET/PUT /settings` returns `restart_required`, `pending_restart_fields` and
+  `restart_required_fields`; retention and origin changes are explicitly marked
+  as requiring a backend restart.
 
 ### 5. LLM upgrades (implemented)
 

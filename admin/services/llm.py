@@ -7,7 +7,7 @@ import requests
 
 from backend.analysis import rule_assessment
 from backend.local_model import OllamaAssessor
-from backend.settings import Settings
+from backend.settings import RESTART_REQUIRED_FIELDS, Settings
 
 from ..config import admin_token, backend_url, settings_path
 
@@ -44,6 +44,7 @@ def get_settings() -> dict:
     except requests.RequestException:
         pass
     return {"source": "file", "backend_error": backend_error,
+            "restart_required_fields": list(RESTART_REQUIRED_FIELDS),
             **Settings(settings_path()).as_dict()}
 
 
@@ -52,7 +53,7 @@ def save_settings(payload: dict) -> dict:
         response = requests.put(backend_url() + "/settings", headers=_headers(),
                                 json=payload, timeout=3)
     except requests.RequestException as exc:
-        raise RuntimeError("后端未运行，暂时不能保存 LLM 设置。") from exc
+        raise RuntimeError("后端未运行，暂时不能保存设置。") from exc
     if response.status_code != 200:
         detail = response.json().get("detail") if response.headers.get("content-type", "").startswith("application/json") else response.text
         raise RuntimeError(str(detail or ("HTTP " + str(response.status_code))))

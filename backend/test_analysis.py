@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import patch
 from .analysis import AnalysisEngine, calculate_score, normalized_text, rule_assessment, sentiment, wilson_interval
 from .local_model import SCREENING_REASONS, OllamaAssessor, ScreeningResult
 from .screening import HybridAssessor
@@ -225,6 +226,101 @@ class AnalysisTests(unittest.TestCase):
                 self.assertEqual(fallback.llm_num_ctx, 8192)
                 self.assertEqual(fallback.llm_num_predict, 768)
                 self.assertEqual(fallback.llm_fallback_policy, "exclude")
+
+    def test_settings_policy_roundtrip_and_validation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            with patch.dict(os.environ, {}, clear=True):
+                settings = Settings(path)
+                self.assertEqual(settings.score_method, "bayesian_time_v1")
+                self.assertEqual(settings.share_days, 30)
+                self.assertEqual(settings.raw_days, 90)
+                self.assertEqual(settings.report_days, 365)
+                self.assertEqual(settings.cache_days, 30)
+                self.assertEqual(settings.allowed_origins,
+                                 "http://127.0.0.1:8000,http://localhost:8000")
+                self.assertFalse(settings.cookie_secure)
+                self.assertEqual(settings.web_url, "")
+                settings.update(
+                    score_method="mean_v1", share_days=10, raw_days=20,
+                    report_days=400, cache_days=5,
+                    allowed_origins="https://panel.example/,http://127.0.0.1:8000/",
+                    cookie_secure=True, web_url="https://share.example/app")
+                reloaded = Settings(path)
+                self.assertEqual(reloaded.score_method, "mean_v1")
+                self.assertEqual(reloaded.share_days, 10)
+                self.assertEqual(reloaded.raw_days, 20)
+                self.assertEqual(reloaded.report_days, 400)
+                self.assertEqual(reloaded.cache_days, 5)
+                self.assertEqual(reloaded.allowed_origins,
+                                 "https://panel.example,http://127.0.0.1:8000")
+                self.assertTrue(reloaded.cookie_secure)
+                self.assertEqual(reloaded.web_url, "https://share.example/app")
+                for kwargs in (
+                        {"score_method": "average"},
+                        {"share_days": 0}, {"raw_days": 3651},
+                        {"report_days": 0}, {"cache_days": -1},
+                        {"allowed_origins": "not-a-url"},
+                        {"allowed_origins": "http://example.com/path"},
+                        {"allowed_origins": "http://example.com, "},
+                        {"web_url": "ftp://example.com"},
+                        {"web_url": "https://example.com bad"}):
+                    with self.subTest(kwargs=kwargs):
+                        with self.assertRaises(ValueError):
+                            reloaded.update(**kwargs)
+
+    def test_settings_policy_environment_defaults_and_compatibility(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "env.json"
+            with patch.dict(os.environ, {
+                    "DINELENS_SCORE_METHOD": "mean_v1",
+                    "DINELENS_SHARE_DAYS": "7",
+                    "DINELENS_RAW_DAYS": "8",
+                    "DINELENS_REPORT_DAYS": "9",
+                    "DINELENS_CACHE_DAYS": "0",
+                    "DINELENS_ORIGINS": "https://panel.example/,http://127.0.0.1:8000/",
+                    "DINELENS_WEB_URL": "https://share.example/root"}, clear=True):
+                settings = Settings(path)
+                self.assertEqual(settings.score_method, "mean_v1")
+                self.assertEqual(settings.share_days, 7)
+                self.assertEqual(settings.raw_days, 8)
+                self.assertEqual(settings.report_days, 9)
+                self.assertEqual(settings.cache_days, 0)
+                self.assertEqual(settings.allowed_origins,
+                                 "https://panel.example,http://127.0.0.1:8000")
+                self.assertTrue(settings.cookie_secure)
+                self.assertEqual(settings.web_url, "https://share.example/root")
+
+            with patch.dict(os.environ, {
+                    "DINELENS_ORIGINS": "https://panel.example",
+                    "DINELENS_COOKIE_SECURE": "false"}, clear=True):
+                self.assertFalse(Settings(path).cookie_secure)
+
+            with patch.dict(os.environ, {
+                    "DINELENS_SCORE_METHOD": "bad",
+                    "DINELENS_SHARE_DAYS": "0",
+                    "DINELENS_RAW_DAYS": "bad",
+                    "DINELENS_REPORT_DAYS": "9999",
+                    "DINELENS_CACHE_DAYS": "-1",
+                    "DINELENS_ORIGINS": "not-a-url",
+                    "DINELENS_WEB_URL": "ftp://bad"}, clear=True):
+                invalid = Settings(path)
+                self.assertEqual(invalid.score_method, "bayesian_time_v1")
+                self.assertEqual(invalid.share_days, 30)
+                self.assertEqual(invalid.raw_days, 90)
+                self.assertEqual(invalid.report_days, 365)
+                self.assertEqual(invalid.cache_days, 30)
+                self.assertEqual(invalid.allowed_origins,
+                                 "http://127.0.0.1:8000,http://localhost:8000")
+                self.assertEqual(invalid.web_url, "")
+
+            path.write_text('{"llm_enabled": true, "llm_model": "qwen2.5:3b"}',
+                            encoding="utf-8")
+            with patch.dict(os.environ, {"DINELENS_SHARE_DAYS": "11"}, clear=True):
+                compatible = Settings(path)
+                self.assertTrue(compatible.llm_enabled)
+                self.assertEqual(compatible.share_days, 11)
+                self.assertEqual(compatible.score_method, "bayesian_time_v1")
 
     def test_ollama_uses_configured_parameters(self):
         from unittest.mock import Mock

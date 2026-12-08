@@ -203,7 +203,7 @@ def search_branches(query, city, source, city_code=None):
 
 def configured_engine(settings=None, *, llm_enabled=None):
     settings = settings or Settings()
-    method = os.getenv("DINELENS_SCORE_METHOD", "bayesian_time_v1")
+    method = settings.score_method
     effective = settings.llm_enabled if llm_enabled is None else bool(llm_enabled)
     if effective:
         model = settings.llm_model

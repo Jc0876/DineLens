@@ -1,13 +1,17 @@
+import json
 import os
 import time
 import unittest
 from unittest.mock import patch
 
+import requests
 from fastapi.testclient import TestClient
 
 from admin.server import app
 from admin.services import backend as backend_service
+from admin.services import jobs as jobs_service
 from admin.services import llm as llm_service
+from backend.settings import RESTART_REQUIRED_FIELDS
 
 
 class AdminPanelTests(unittest.TestCase):
@@ -76,6 +80,69 @@ class AdminPanelTests(unittest.TestCase):
         self.assertEqual(len(result["samples"]), 6)
         self.assertEqual(sum(1 for item in result["samples"] if not item["ok"]), 1)
         self.assertIn("p95_seconds", result)
+
+    def test_settings_route_forwards_policy_fields_and_restart_state(self):
+        fake = {"source": "backend", "score_method": "mean_v1", "share_days": 45,
+                "restart_required": True, "pending_restart_fields": ["share_days"],
+                "restart_required_fields": list(RESTART_REQUIRED_FIELDS)}
+        with patch.dict(os.environ, {"DINELENS_ADMIN_TOKEN": "test-admin"}, clear=False):
+            client = TestClient(app)
+            self.assertEqual(client.put("/api/settings", json={"score_method": "mean_v1"}).status_code, 403)
+            with patch("admin.services.llm.save_settings", return_value=fake) as save:
+                response = client.put("/api/settings", headers={"X-Admin-Token": "test-admin"},
+                                      json={"score_method": "mean_v1", "share_days": 45,
+                                            "cookie_secure": True})
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertTrue(response.json()["restart_required"])
+                self.assertEqual(response.json()["pending_restart_fields"], ["share_days"])
+                save.assert_called_once_with({"score_method": "mean_v1", "share_days": 45,
+                                              "cookie_secure": True})
+            with patch("admin.services.llm.requests.get",
+                       side_effect=requests.ConnectionError("offline")), \
+                    patch("admin.services.llm.Settings") as settings_class:
+                settings_class.return_value.as_dict.return_value = {"score_method": "mean_v1"}
+                fallback = llm_service.get_settings()
+                self.assertEqual(fallback["source"], "file")
+                self.assertEqual(fallback["restart_required_fields"],
+                                 list(RESTART_REQUIRED_FIELDS))
+
+    def test_jobs_routes_require_token_and_return_timeline_and_diagnostics(self):
+        with patch.dict(os.environ, {"DINELENS_ADMIN_TOKEN": "test-admin"}, clear=False):
+            client = TestClient(app)
+            self.assertEqual(client.post("/api/jobs/j1/retry", json={"reason": "x"}).status_code, 403)
+            with patch("admin.services.jobs.retry", return_value={"id": "j1", "state": "queued"}):
+                response = client.post("/api/jobs/j1/retry", headers={"X-Admin-Token": "test-admin"},
+                                       json={"reason": "fixed"})
+                self.assertEqual(response.status_code, 200)
+            with patch("admin.services.jobs.events", return_value={"job_id": "j1", "job": {"id": "j1"},
+                                                                   "events": [{"stage": "done"}]}):
+                response = client.get("/api/jobs/j1/events", headers={"X-Admin-Token": "test-admin"})
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()["events"][0]["stage"], "done")
+            with patch("admin.services.jobs.diagnostics", return_value={"job_id": "j1", "logs": {}}):
+                response = client.get("/api/jobs/j1/diagnostics", headers={"X-Admin-Token": "test-admin"})
+                self.assertEqual(response.status_code, 200)
+                download = client.get("/api/jobs/j1/diagnostics?download=1",
+                                      headers={"X-Admin-Token": "test-admin"})
+                self.assertIn("attachment", download.headers["content-disposition"])
+
+    def test_redaction_and_diagnostics_remove_secrets(self):
+        with patch.dict(os.environ, {"DINELENS_ADMIN_TOKEN": "secret-token"}, clear=False):
+            text = ("Authorization: Bearer abc123\nX-Admin-Token: other\n"
+                    "DINELENS_ADMIN_TOKEN=secret-token\namap_key: 'AMAP-SECRET'\n"
+                    "Cookie: dinelens_owner=owner-value\nsecret-token")
+            redacted = jobs_service.redact_text(text)
+            for secret in ("abc123", "other", "secret-token", "AMAP-SECRET", "owner-value"):
+                self.assertNotIn(secret, redacted)
+            self.assertGreaterEqual(redacted.count("[REDACTED]"), 5)
+            with patch("admin.services.jobs.events", return_value={
+                    "job_id": "j1", "job": {"id": "j1", "owner_id": "owner", "report": {"evidence": {}}},
+                    "events": [{"stage": "done"}]}), \
+                    patch("admin.services.jobs.logs.tail", return_value={"lines": ["Authorization: Bearer leaked"]}):
+                data = jobs_service.diagnostics("j1")
+                self.assertNotIn("owner_id", data["job"])
+                self.assertNotIn("report", data["job"])
+                self.assertNotIn("leaked", json.dumps(data["logs"]))
 
     def test_backend_control_routes_require_token_and_proxy_or_degrade(self):
         with patch.dict(os.environ, {"DINELENS_ADMIN_TOKEN": "test-admin"}, clear=False):

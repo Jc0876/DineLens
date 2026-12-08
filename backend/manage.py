@@ -62,6 +62,7 @@ def main(argv=None):
             job.update(state="queued", progress="queued for retry", error=None, finished_at=None,
                        started_at=None, cancel_requested=False, operator_note=args.reason)
             storage.save_job(job)
+            storage.record_job_event(job["id"], "queued", "retry", args.reason)
             print(encode({"job_id": job["id"], "state": "queued", "reason": args.reason}))
         finally:
             lock.release()

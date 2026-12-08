@@ -132,6 +132,7 @@ class JobManager:
                             else:
                                 job.state, job.progress = QUEUED, "recovered after restart"
                                 self._queue.put(job.id)
+                                self._record_event(job.id, QUEUED, "recovered")
                             self._save(job)
                 except BaseException:
                     self._process_lock.release()
@@ -171,6 +172,14 @@ class JobManager:
         if self.storage:
             self.storage.save_job(asdict(job))
 
+    def _record_event(self, job_id, state, stage, detail=""):
+        if not self.storage:
+            return
+        try:
+            self.storage.record_job_event(job_id, state, stage, detail)
+        except Exception:
+            logging.exception("Failed to record job event")
+
     def _snapshot(self, job):
         result = job.snapshot()
         if self.storage and job.report_id:
@@ -199,6 +208,7 @@ class JobManager:
             if self.storage:
                 self.storage.save_job(asdict(job), key=idempotency_key, request_hash=request_hash)
             self._jobs[job.id] = job
+            self._record_event(job.id, QUEUED, "created")
         self._queue.put(job.id)
         return self._snapshot(job)
 
@@ -250,12 +260,14 @@ class JobManager:
                 job.progress = "cancelled"
                 job.finished_at = _now()
                 self._save(job)
+                self._record_event(job.id, CANCELLED, "cancel_requested")
                 return {"ok": True, "job": self._snapshot(job)}
 
             if job.state in (COLLECTING, ANALYSING):
                 job.cancel_requested = True
                 job.progress = "cancelling..."
                 self._save(job)
+                self._record_event(job.id, job.state, "cancel_requested")
                 return {"ok": True, "job": self._snapshot(job)}
 
             return {
@@ -296,6 +308,29 @@ class JobManager:
         with self._lock:
             job.progress = stage
             self._save(job)
+            self._record_event(job.id, ANALYSING, str(stage))
+
+    def retry_job(self, job_id: str, reason: str) -> dict:
+        reason = (reason or "").strip()
+        if not reason:
+            raise ValueError("Retry reason is required")
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return {"ok": False, "reason": "not_found", "job": None}
+            if job.state not in {FAILED, NEEDS_OPERATOR}:
+                return {"ok": False, "reason": f"job is {job.state}", "job": self._snapshot(job)}
+            job.state = QUEUED
+            job.progress = "queued for retry"
+            job.error = None
+            job.started_at = None
+            job.finished_at = None
+            job.cancel_requested = False
+            job.operator_note = reason
+            self._save(job)
+            self._record_event(job.id, QUEUED, "retry", reason)
+            self._queue.put(job.id)
+            return {"ok": True, "job": self._snapshot(job)}
 
     def _check_cancel(self, job: Job) -> None:
         self.check_cancel(job.id)
@@ -309,6 +344,7 @@ class JobManager:
             job.started_at = _now()
             job.progress = f"collecting 0/{self._collect_steps}"
             self._save(job)
+            self._record_event(job.id, COLLECTING, "collecting")
 
         try:
             # Reuse collected input when recovering an unfinished analysis.
@@ -332,6 +368,7 @@ class JobManager:
                         with self._lock:
                             job.progress = "reusing cached reviews"
                             self._save(job)
+                            self._record_event(job.id, COLLECTING, "cache_reused")
                     else:
                         rows = self._collector(job, lambda: self.check_cancel(job.id))
                         self._check_cancel(job)
@@ -364,6 +401,7 @@ class JobManager:
                 job.state = ANALYSING
                 job.progress = f"analysing 0/{self._analyse_steps}"
                 self._save(job)
+                self._record_event(job.id, ANALYSING, "analysing")
 
             # The application injects the configured analysis engine here.
             if self._analyser:
@@ -413,6 +451,7 @@ class JobManager:
                     completed.report_id = self.storage.complete(asdict(completed), report)
                     completed.report = None
                 self._jobs[job.id] = completed
+                self._record_event(job.id, DONE, "done", completed.report_id or "")
 
         except JobCancelled:
             with self._lock:
@@ -422,6 +461,7 @@ class JobManager:
                 job.report = None
                 job.finished_at = _now()
                 self._save(job)
+                self._record_event(job.id, CANCELLED, "cancelled")
 
         except InterruptedError:
             # A shutdown leaves durable work queued for the next process.
@@ -443,3 +483,4 @@ class JobManager:
             job.report = None
             job.finished_at = _now()
             self._save(job)
+            self._record_event(job.id, job.state, job.state, job.error or message)

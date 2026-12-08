@@ -5,13 +5,15 @@ Run with:
 """
 from __future__ import annotations
 
+import json
+import re
 import secrets
 from pathlib import Path
 from typing import Literal
 
 import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, StrictBool
 
@@ -19,6 +21,7 @@ from backend.logging_setup import configure_logging
 
 from .config import ADMIN_VERSION, admin_port, admin_token
 from .services import backend as backend_service
+from .services import jobs as jobs_service
 from .services import llm, logs, status, tunnel
 
 configure_logging("admin")
@@ -28,12 +31,20 @@ app = FastAPI(title="DineLens Control Panel", version=ADMIN_VERSION)
 
 
 class SettingsUpdate(BaseModel):
-    llm_enabled: StrictBool
+    llm_enabled: StrictBool | None = None
     llm_model: str | None = Field(default=None, max_length=200)
     llm_url: str | None = Field(default=None, max_length=500)
     llm_num_ctx: int | None = Field(default=None, ge=1024, le=32768)
     llm_num_predict: int | None = Field(default=None, ge=128, le=4096)
     llm_fallback_policy: Literal["exclude", "retain_with_warning"] | None = None
+    score_method: Literal["mean_v1", "bayesian_v1", "bayesian_time_v1"] | None = None
+    share_days: int | None = Field(default=None, ge=1, le=3650)
+    raw_days: int | None = Field(default=None, ge=1, le=3650)
+    report_days: int | None = Field(default=None, ge=1, le=3650)
+    cache_days: int | None = Field(default=None, ge=0, le=3650)
+    allowed_origins: str | None = Field(default=None, max_length=2000)
+    cookie_secure: StrictBool | None = None
+    web_url: str | None = Field(default=None, max_length=500)
 
 
 class BenchmarkRequest(BaseModel):
@@ -41,6 +52,10 @@ class BenchmarkRequest(BaseModel):
     llm_url: str | None = Field(default=None, max_length=500)
     llm_num_ctx: int | None = Field(default=None, ge=1024, le=32768)
     llm_num_predict: int | None = Field(default=None, ge=128, le=4096)
+
+
+class JobRetryRequest(BaseModel):
+    reason: str = Field(min_length=1, max_length=500)
 
 
 class BackendActionRequest(BaseModel):
@@ -114,7 +129,8 @@ def get_settings(_=Depends(require_admin)):
 @app.put("/api/settings")
 def put_settings(payload: SettingsUpdate, _=Depends(require_admin)):
     try:
-        return llm.save_settings(payload.model_dump())
+        return llm.save_settings({key: value for key, value in payload.model_dump().items()
+                                  if value is not None})
     except RuntimeError as exc:
         raise HTTPException(409, str(exc)) from exc
 
@@ -200,6 +216,36 @@ def benchmark_llm(payload: BenchmarkRequest | None = None, _=Depends(require_adm
         )
     except Exception as exc:
         raise HTTPException(502, str(exc)) from exc
+
+
+@app.post("/api/jobs/{job_id}/retry")
+def retry_job(job_id: str, payload: JobRetryRequest, _=Depends(require_admin)):
+    try:
+        return jobs_service.retry(job_id, payload.reason.strip())
+    except jobs_service.JobServiceError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
+
+
+@app.get("/api/jobs/{job_id}/events")
+def job_events(job_id: str, _=Depends(require_admin)):
+    try:
+        return jobs_service.events(job_id)
+    except jobs_service.JobServiceError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
+
+
+@app.get("/api/jobs/{job_id}/diagnostics")
+def job_diagnostics(job_id: str, download: int = Query(default=0), _=Depends(require_admin)):
+    try:
+        payload = jobs_service.diagnostics(job_id)
+    except jobs_service.JobServiceError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
+    content = json.dumps(payload, ensure_ascii=False, indent=2)
+    if download:
+        safe_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", job_id)[:80] or "job"
+        return Response(content=content, media_type="application/json; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="diagnostics-{safe_id}.json"'})
+    return Response(content=content, media_type="application/json; charset=utf-8")
 
 
 @app.get("/api/logs")

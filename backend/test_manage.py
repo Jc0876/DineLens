@@ -21,7 +21,7 @@ class ManageTests(unittest.TestCase):
             output = StringIO()
             with patch.dict("os.environ", {"DINELENS_DB_PATH": str(Path(directory) / "test.db")}), redirect_stdout(output):
                 main(["migrate"])
-            self.assertEqual(json.loads(output.getvalue())["schema_version"], 3)
+            self.assertEqual(json.loads(output.getvalue())["schema_version"], 4)
 
     def test_jsonl_cli(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -41,6 +41,9 @@ class ManageTests(unittest.TestCase):
             store.save_job(asdict(Job("retry_job", "Test", state="failed", branch=BRANCH)))
             with patch.dict("os.environ", {"DINELENS_DB_PATH": str(path)}), redirect_stdout(StringIO()):
                 main(["retry", "retry_job", "--reason", "model configuration corrected"])
+            events = store.job_events("retry_job")
+            self.assertEqual(events[-1]["stage"], "retry")
+            self.assertEqual(events[-1]["detail"], "model configuration corrected")
             manager = JobManager(storage=store, collector=FixedCollector(), analyser=AnalysisEngine().analyse)
             manager.start_worker()
             try:

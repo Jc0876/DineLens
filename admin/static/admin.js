@@ -305,12 +305,46 @@ async function loadSettings() {
     $("llm-num-ctx").value = data.llm_num_ctx ?? 8192;
     $("llm-num-predict").value = data.llm_num_predict ?? 768;
     $("llm-fallback-policy").value = data.llm_fallback_policy || "exclude";
-    $("settings-source").textContent = data.source === "backend"
+    $("score-method").value = data.score_method || "bayesian_time_v1";
+    $("share-days").value = data.share_days ?? 30;
+    $("raw-days").value = data.raw_days ?? 90;
+    $("report-days").value = data.report_days ?? 365;
+    $("cache-days").value = data.cache_days ?? 30;
+    $("allowed-origins").value = data.allowed_origins || "";
+    $("cookie-secure").checked = Boolean(data.cookie_secure);
+    $("web-url").value = data.web_url || "";
+    const sourceText = data.source === "backend"
       ? "来源：运行中的后端"
       : "来源：本地 settings 文件（" + (data.backend_error || "后端离线") + "）";
+    $("settings-source").textContent = sourceText;
+    $("policy-source").textContent = sourceText;
+    renderPolicyRestart(data);
   } catch (error) {
     toast(error.message, true);
   }
+}
+
+const RESTART_FIELD_LABELS = {
+  share_days: "分享有效期",
+  raw_days: "原始评论保留",
+  report_days: "报告保留",
+  cache_days: "同门店缓存",
+  allowed_origins: "允许来源",
+  cookie_secure: "HTTPS Cookie",
+  web_url: "分享根 URL",
+};
+
+function renderPolicyRestart(data) {
+  const banner = $("policy-restart-banner");
+  const fields = data.pending_restart_fields || [];
+  if (!data.restart_required || !fields.length) {
+    banner.hidden = true;
+    return;
+  }
+  const labels = fields.map(field => RESTART_FIELD_LABELS[field] || field);
+  $("policy-restart-text").textContent =
+    "以下配置已保存，但需重启后端后生效：" + labels.join("、");
+  banner.hidden = false;
 }
 
 async function loadPresets() {
@@ -382,6 +416,41 @@ async function saveSettings(event) {
     await loadSettings();
     await loadStatus();
     await loadModels();
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+async function savePolicy(event) {
+  event.preventDefault();
+  const button = event.submitter || event.target.querySelector("button[type=submit]");
+  if (button) button.disabled = true;
+  try {
+    const response = await api("/api/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        score_method: $("score-method").value,
+        share_days: Number($("share-days").value),
+        raw_days: Number($("raw-days").value),
+        report_days: Number($("report-days").value),
+        cache_days: Number($("cache-days").value),
+        allowed_origins: $("allowed-origins").value.trim(),
+        cookie_secure: $("cookie-secure").checked,
+        web_url: $("web-url").value.trim(),
+      }),
+    });
+    const pending = response.pending_restart_fields || [];
+    if (pending.length) {
+      const labels = pending.map(field => RESTART_FIELD_LABELS[field] || field);
+      toast("已保存。评分方法立即对新任务生效；" + labels.join("、") + " 需重启后端后生效。");
+    } else {
+      toast("已保存，评分方法立即对新任务生效。");
+    }
+    await loadSettings();
+    await loadStatus();
   } catch (error) {
     toast(error.message, true);
   } finally {
@@ -677,6 +746,80 @@ async function toggleTunnelGuard() {
   }
 }
 
+async function retryJob(jobId) {
+  const reason = prompt("请输入重试原因（会写入任务事件时间线）：");
+  if (!reason || !reason.trim()) return;
+  try {
+    await api("/api/jobs/" + encodeURIComponent(jobId) + "/retry", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reason: reason.trim() }),
+    });
+    toast("任务已重新排队。");
+    await loadJobErrors();
+    await loadStatus();
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function showJobTimeline(jobId) {
+  const container = $("job-timeline");
+  try {
+    const data = await api("/api/jobs/" + encodeURIComponent(jobId) + "/events");
+    container.replaceChildren();
+    const title = document.createElement("h3");
+    title.textContent = "任务时间线 · " + jobId;
+    container.append(title);
+    if (!data.events || !data.events.length) {
+      const empty = document.createElement("p");
+      empty.className = "muted";
+      empty.textContent = "暂无事件记录。";
+      container.append(empty);
+    } else {
+      const table = document.createElement("table");
+      const head = document.createElement("tr");
+      for (const label of ["时间", "状态", "阶段", "详情"]) {
+        const th = document.createElement("th");
+        th.textContent = label;
+        head.append(th);
+      }
+      table.append(head);
+      for (const event of data.events) {
+        const row = document.createElement("tr");
+        for (const value of [event.created_at || "", event.state || "", event.stage || "", event.detail || ""]) {
+          const td = document.createElement("td");
+          td.textContent = value;
+          row.append(td);
+        }
+        table.append(row);
+      }
+      container.append(table);
+    }
+    container.hidden = false;
+  } catch (error) {
+    container.hidden = false;
+    container.textContent = error.message;
+    toast(error.message, true);
+  }
+}
+
+async function downloadDiagnostics(jobId) {
+  try {
+    const data = await api("/api/jobs/" + encodeURIComponent(jobId) + "/diagnostics");
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "diagnostics-" + jobId + ".json";
+    link.click();
+    URL.revokeObjectURL(url);
+    toast("诊断包已生成并下载。");
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
 async function loadJobErrors() {
   try {
     const data = await api("/api/job-errors");
@@ -691,7 +834,7 @@ async function loadJobErrors() {
     }
     const table = document.createElement("table");
     const head = document.createElement("tr");
-    for (const label of ["时间", "餐厅", "状态", "错误"]) {
+    for (const label of ["时间", "餐厅", "状态", "错误", "操作"]) {
       const th = document.createElement("th");
       th.textContent = label;
       head.append(th);
@@ -705,6 +848,24 @@ async function loadJobErrors() {
         if (index === 3) td.className = "err-text";
         tr.append(td);
       });
+      const actions = document.createElement("td");
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.className = "secondary";
+      retry.textContent = "重试";
+      retry.addEventListener("click", () => retryJob(item.id));
+      const timeline = document.createElement("button");
+      timeline.type = "button";
+      timeline.className = "secondary";
+      timeline.textContent = "时间线";
+      timeline.addEventListener("click", () => showJobTimeline(item.id));
+      const diagnostics = document.createElement("button");
+      diagnostics.type = "button";
+      diagnostics.className = "secondary";
+      diagnostics.textContent = "诊断包";
+      diagnostics.addEventListener("click", () => downloadDiagnostics(item.id));
+      actions.append(retry, timeline, diagnostics);
+      tr.append(actions);
       table.append(tr);
     }
     wrap.append(table);
@@ -825,6 +986,12 @@ $("token-form").addEventListener("submit", async event => {
 });
 
 $("llm-form").addEventListener("submit", saveSettings);
+$("policy-form").addEventListener("submit", savePolicy);
+$("policy-restart").addEventListener("click", async () => {
+  if (!confirm("重启后端使评分与保留策略生效？服务会短暂中断。")) return;
+  await backendAction("/api/backend/restart", { force: false, drain: false }, "重启后端");
+  await loadSettings();
+});
 $("test-llm").addEventListener("click", testLLM);
 $("apply-llm-preset").addEventListener("click", applyLLMPreset);
 $("benchmark-llm").addEventListener("click", benchmarkLLM);

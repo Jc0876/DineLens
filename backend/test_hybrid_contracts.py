@@ -111,7 +111,10 @@ class HybridContractTests(unittest.TestCase):
             self.assertEqual(off["counts"]["uncertain"], 1)
             self.assertEqual(settings.as_dict(), snapshot)
             self.assertEqual(set(snapshot), {"llm_enabled", "llm_model", "llm_url", "llm_num_ctx",
-                                             "llm_num_predict", "llm_fallback_policy"})
+                                             "llm_num_predict", "llm_fallback_policy",
+                                             "score_method", "share_days", "raw_days",
+                                             "report_days", "cache_days", "allowed_origins",
+                                             "cookie_secure", "web_url"})
             settings.update(llm_enabled=True)
             with patch("backend.pipeline.OllamaAssessor", FakeModel):
                 on = analyser([row("一般般")], BRANCH, now=NOW)

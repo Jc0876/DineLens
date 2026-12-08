@@ -58,9 +58,10 @@ class Storage:
         with self.connection() as conn:
             conn.execute("CREATE TABLE IF NOT EXISTS schema_versions (version INTEGER PRIMARY KEY)")
             applied = {row[0] for row in conn.execute("SELECT version FROM schema_versions")}
-            if max(applied, default=0) > 3:
+            if max(applied, default=0) > 4:
                 raise RuntimeError("Database schema is newer than this application")
-            migrations = ((1, "001_initial.sql"), (2, "002_notifications.sql"), (3, "003_branch_cache.sql"))
+            migrations = ((1, "001_initial.sql"), (2, "002_notifications.sql"), (3, "003_branch_cache.sql"),
+                      (4, "004_job_events.sql"))
             for target, filename in migrations:
                 if target in applied:
                     continue
@@ -113,6 +114,24 @@ class Storage:
     def load_jobs(self):
         with self.connection() as conn:
             return [json.loads(r[0]) for r in conn.execute("SELECT payload FROM jobs")]
+
+    def get_job(self, job_id):
+        with self.connection() as conn:
+            row = conn.execute("SELECT payload FROM jobs WHERE id=?", (job_id,)).fetchone()
+            return json.loads(row[0]) if row else None
+
+    def record_job_event(self, job_id, state, stage, detail=""):
+        with self.connection() as conn:
+            conn.execute("INSERT INTO job_events(job_id,state,stage,detail,created_at) VALUES (?,?,?,?,?)",
+                         (job_id, str(state), str(stage), str(detail or ""), self.clock()))
+
+    def job_events(self, job_id, limit=200):
+        with self.connection() as conn:
+            rows = conn.execute("SELECT * FROM job_events WHERE job_id=? ORDER BY id ASC LIMIT ?",
+                                (job_id, int(limit))).fetchall()
+            return [{"id": row["id"], "job_id": row["job_id"], "state": row["state"],
+                     "stage": row["stage"], "detail": row["detail"],
+                     "created_at": iso(row["created_at"])} for row in rows]
 
     def checkpoint(self, job_id, rows=None):
         with self.connection() as conn:

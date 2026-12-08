@@ -57,6 +57,12 @@ export async function onRequest(context) {
       { status: 403, headers: { "content-type": "application/json; charset=utf-8" } }
     );
   }
+  if (relativePath === "/admin" || relativePath.startsWith("/admin/")) {
+    return new Response(
+      JSON.stringify({ error: "forbidden", detail: "Admin endpoints are not exposed publicly." }),
+      { status: 403, headers: { "content-type": "application/json; charset=utf-8" } }
+    );
+  }
 
   const proxied = new Request(target.toString(), request);
   if (env.CF_ACCESS_CLIENT_ID && env.CF_ACCESS_CLIENT_SECRET) {

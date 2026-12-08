@@ -1,4 +1,5 @@
 from dataclasses import asdict
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -120,6 +121,50 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(fetch.call_args.kwargs["xy"], (113.5, 22.3))
             report = client.get("/reports/" + done["report_id"]).json()
             self.assertEqual(report["score"]["valid_count"], 1)
+
+    def test_admin_retry_events_and_checkpoint_reuse(self):
+        class FlakyAnalyser:
+            def __init__(self):
+                self.calls = 0
+            def analyse(self, rows, branch, **kwargs):
+                self.calls += 1
+                if self.calls == 1:
+                    raise RuntimeError("analysis boom")
+                return AnalysisEngine().analyse(rows, branch, **kwargs)
+
+        with patch.dict(os.environ, {"DINELENS_ADMIN_TOKEN": "test-admin"}, clear=False):
+            app = self.app(collector=FixedCollector(), engine=FlakyAnalyser())
+            with TestClient(app) as client:
+                headers = self.session(client)
+                branch = client.get("/branches", params={"q": "Test", "city": "杭州"}).json()["items"][0]
+                created = client.post("/jobs", headers=headers,
+                                      json={"store": "Test", "branch_id": branch["branch_id"],
+                                            "branch_confirmed": True})
+                failed = wait(app.state.manager, created.json()["id"])
+                self.assertEqual(failed["state"], "failed")
+                job_id = failed["id"]
+                admin = {"X-Admin-Token": "test-admin"}
+                self.assertEqual(client.post(f"/admin/jobs/{job_id}/retry", json={"reason": "retry"}).status_code, 403)
+                self.assertEqual(client.get(f"/admin/jobs/{job_id}/events").status_code, 403)
+                self.assertEqual(client.post(f"/admin/jobs/{job_id}/retry",
+                                             headers={**admin, "CF-Connecting-IP": "203.0.113.9"},
+                                             json={"reason": "retry"}).status_code, 403)
+                response = client.post(f"/admin/jobs/{job_id}/retry", headers=admin,
+                                       json={"reason": "analysis configuration corrected"})
+                self.assertEqual(response.status_code, 200, response.text)
+                done = wait(app.state.manager, job_id)
+                self.assertEqual(done["state"], "done", done)
+                self.assertEqual(client.post(f"/admin/jobs/{job_id}/retry", headers=admin,
+                                             json={"reason": "again"}).status_code, 409)
+                timeline = client.get(f"/admin/jobs/{job_id}/events", headers=admin)
+                self.assertEqual(timeline.status_code, 200)
+                data = timeline.json()
+                stages = [event["stage"] for event in data["events"]]
+                for expected in ("created", "collecting", "analysing", "failed", "retry", "done"):
+                    self.assertIn(expected, stages)
+                self.assertNotIn("owner_id", data["job"])
+                self.assertNotIn("report", data["job"])
+                self.assertEqual(client.get("/admin/jobs/missing/events", headers=admin).status_code, 404)
 
     def test_report_metadata_and_robots_headers(self):
         app = self.app()
@@ -317,6 +362,84 @@ class IntegrationTests(unittest.TestCase):
                                             json={"llm_enabled": True, "llm_fallback_policy": "keep"}).status_code, 422)
                 proxied = client.get("/settings", headers={**headers, "CF-Connecting-IP": "203.0.113.9"})
                 self.assertEqual(proxied.status_code, 403)
+
+    def test_settings_policy_hot_reload_and_restart_fields(self):
+        settings_path = Path(self.temp.name) / "policy-settings.json"
+        with patch.dict(os.environ, {"DINELENS_ADMIN_TOKEN": "test-admin"}, clear=False):
+            app = self.app(settings_path=settings_path)
+            with TestClient(app) as client:
+                headers = {"X-Admin-Token": "test-admin"}
+                current = client.get("/settings", headers=headers)
+                self.assertEqual(current.status_code, 200)
+                self.assertFalse(current.json()["restart_required"])
+                self.assertEqual(current.json()["pending_restart_fields"], [])
+                self.assertIn("share_days", current.json()["restart_required_fields"])
+
+                updated = client.put("/settings", headers=headers,
+                                     json={"score_method": "mean_v1"})
+                self.assertEqual(updated.status_code, 200, updated.text)
+                self.assertEqual(updated.json()["score_method"], "mean_v1")
+                self.assertFalse(updated.json()["restart_required"])
+                self.assertEqual(updated.json()["pending_restart_fields"], [])
+
+                created, _ = self.create(client, self.session(client))
+                done = wait(app.state.manager, created["id"])
+                self.assertEqual(done["state"], "done", done)
+                report = client.get("/reports/" + done["report_id"]).json()
+                self.assertEqual(report["score"]["method"], "mean_v1")
+
+                policy = client.put("/settings", headers=headers,
+                                    json={"share_days": 10, "raw_days": 20})
+                self.assertEqual(policy.status_code, 200, policy.text)
+                self.assertTrue(policy.json()["restart_required"])
+                self.assertEqual(set(policy.json()["pending_restart_fields"]),
+                                 {"share_days", "raw_days"})
+                self.assertEqual(policy.json()["llm_enabled"],
+                                 current.json()["llm_enabled"])
+
+                origins = client.put("/settings", headers=headers,
+                                     json={"allowed_origins":
+                                           "https://panel.example/,http://127.0.0.1:8000/"})
+                self.assertEqual(origins.status_code, 200, origins.text)
+                self.assertEqual(origins.json()["allowed_origins"],
+                                 "https://panel.example,http://127.0.0.1:8000")
+                self.assertIn("allowed_origins", origins.json()["pending_restart_fields"])
+
+                self.assertEqual(client.put("/settings", headers=headers,
+                                            json={"allowed_origins": "not-a-url"}).status_code, 422)
+                self.assertEqual(client.put("/settings", headers=headers,
+                                            json={"raw_days": 0}).status_code, 422)
+                self.assertEqual(client.put("/settings", headers=headers,
+                                            json={"score_method": "average"}).status_code, 422)
+                self.assertEqual(client.put("/settings", headers=headers,
+                                            json={"web_url": "ftp://bad"}).status_code, 422)
+
+                share_root = client.put("/settings", headers=headers,
+                                        json={"web_url": "https://share.example/root"})
+                self.assertEqual(share_root.status_code, 200, share_root.text)
+                self.assertIn("web_url", share_root.json()["pending_restart_fields"])
+                share = client.post(f"/reports/{done['report_id']}/shares",
+                                    headers=self.session(client))
+                self.assertEqual(share.status_code, 201, share.text)
+                self.assertTrue(share.json()["share_url"].startswith(
+                    "https://share.example/root/report.html#share="))
+
+    def test_settings_initialize_storage_and_secure_cookie(self):
+        settings_path = Path(self.temp.name) / "boot-settings.json"
+        settings_path.write_text(json.dumps({
+            "share_days": 11, "raw_days": 12, "report_days": 13, "cache_days": 0,
+            "cookie_secure": True, "allowed_origins": "http://testserver",
+        }), encoding="utf-8")
+        with patch.dict(os.environ, {"DINELENS_ADMIN_TOKEN": "test-admin"}, clear=False):
+            app = self.app(settings_path=settings_path)
+            with TestClient(app) as client:
+                self.assertEqual(app.state.storage.share_days, 11)
+                self.assertEqual(app.state.storage.raw_days, 12)
+                self.assertEqual(app.state.storage.report_days, 13)
+                self.assertEqual(app.state.storage.cache_days, 0)
+                response = client.post("/owner-session", headers={"Origin": "http://testserver"})
+                self.assertIn(response.status_code, (200, 201))
+                self.assertIn("secure", response.headers["set-cookie"].lower())
 
     def test_job_llm_override_and_idempotency_conflict(self):
         class RecordingEngine:

@@ -94,6 +94,62 @@
       </form>
     </section>
 
+    <section class="panel" id="policy-panel">
+      <div class="panel-head">
+        <h2>评分与保留策略</h2>
+        <span id="policy-source" class="hint"></span>
+      </div>
+      <div id="policy-restart-banner" class="warning" hidden>
+        <p id="policy-restart-text"></p>
+        <button id="policy-restart" type="button" class="secondary">重启后端使配置生效</button>
+      </div>
+      <form id="policy-form">
+        <h3>立即对新任务生效</h3>
+        <div class="form-row">
+          <label for="score-method">评分方法</label>
+          <select id="score-method">
+            <option value="bayesian_time_v1">贝叶斯 + 时间衰减</option>
+            <option value="bayesian_v1">贝叶斯</option>
+            <option value="mean_v1">算术平均</option>
+          </select>
+        </div>
+        <h3>需重启后端后生效</h3>
+        <p class="hint">评分方法之外，以下配置在 Storage / CORS / Cookie 初始化时读取；保存后不会热更新。</p>
+        <div class="form-row">
+          <label for="share-days">分享有效期（天）</label>
+          <input id="share-days" type="number" min="1" max="3650" step="1">
+        </div>
+        <div class="form-row">
+          <label for="raw-days">原始评论保留（天）</label>
+          <input id="raw-days" type="number" min="1" max="3650" step="1">
+        </div>
+        <div class="form-row">
+          <label for="report-days">报告保留（天）</label>
+          <input id="report-days" type="number" min="1" max="3650" step="1">
+        </div>
+        <div class="form-row">
+          <label for="cache-days">同门店缓存（天）</label>
+          <input id="cache-days" type="number" min="0" max="3650" step="1">
+        </div>
+        <div class="form-row">
+          <label for="allowed-origins">允许来源</label>
+          <input id="allowed-origins" placeholder="http://127.0.0.1:8000,http://localhost:8000" autocomplete="off">
+        </div>
+        <div class="form-row">
+          <label for="cookie-secure">HTTPS Cookie</label>
+          <label class="check"><input id="cookie-secure" type="checkbox"> Cookie 仅通过 HTTPS 发送</label>
+        </div>
+        <div class="form-row">
+          <label for="web-url">分享根 URL</label>
+          <input id="web-url" placeholder="留空时使用当前访问来源" autocomplete="off">
+        </div>
+        <div class="actions">
+          <button type="submit">保存评分与保留策略</button>
+        </div>
+        <p class="hint">评分方法对下一个新任务立即生效；保留期限、允许来源、Cookie 与分享根 URL 需重启后端。</p>
+      </form>
+    </section>
+
     <section class="panel">
       <div class="panel-head">
         <h2>任务错误</h2>
@@ -102,6 +158,7 @@
       <div id="job-errors" class="table-wrap">
         <p class="muted">加载中...</p>
       </div>
+      <div id="job-timeline" class="table-wrap" hidden></div>
     </section>
 
     <section class="panel" id="deploy-panel">

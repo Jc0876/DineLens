@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field, StrictBool
 from .job_manager import JobManager, NeedsOperator
 from .logging_setup import configure_logging
 from .pipeline import Collector, configured_analyser, search_branches
-from .settings import Settings
+from .settings import RESTART_REQUIRED_FIELDS, Settings
 from .storage import Storage, iso, token_hash
 
 configure_logging("backend")
@@ -30,6 +30,10 @@ class JobCreate(BaseModel):
     branch_id: str | None = Field(default=None, max_length=128)
     branch_confirmed: StrictBool = False
     llm_enabled: StrictBool | None = None
+
+
+class JobRetryRequest(BaseModel):
+    reason: str = Field(min_length=1, max_length=500)
 
 
 class JobView(BaseModel):
@@ -49,23 +53,41 @@ class JobView(BaseModel):
 
 
 class SettingsUpdate(BaseModel):
-    llm_enabled: StrictBool
+    llm_enabled: StrictBool | None = None
     llm_model: str | None = Field(default=None, max_length=200)
     llm_url: str | None = Field(default=None, max_length=500)
     llm_num_ctx: int | None = Field(default=None, ge=1024, le=32768)
     llm_num_predict: int | None = Field(default=None, ge=128, le=4096)
     llm_fallback_policy: Literal["exclude", "retain_with_warning"] | None = None
+    score_method: Literal["mean_v1", "bayesian_v1", "bayesian_time_v1"] | None = None
+    share_days: int | None = Field(default=None, ge=1, le=3650)
+    raw_days: int | None = Field(default=None, ge=1, le=3650)
+    report_days: int | None = Field(default=None, ge=1, le=3650)
+    cache_days: int | None = Field(default=None, ge=0, le=3650)
+    allowed_origins: str | None = Field(default=None, max_length=2000)
+    cookie_secure: StrictBool | None = None
+    web_url: str | None = Field(default=None, max_length=500)
 
 
 def create_app(*, database_path=None, collector=None, engine=None, searcher=None, origins=None):
-    allowed = origins or os.getenv("DINELENS_ORIGINS", "http://127.0.0.1:8000,http://localhost:8000").split(",")
-    allowed = [value.strip() for value in allowed if value.strip()]
-    secure_default = "true" if any(value.startswith("https://") for value in allowed) else "false"
-    secure_cookie = os.getenv("DINELENS_COOKIE_SECURE", secure_default).lower() == "true"
+    settings = Settings()
+    if origins is None:
+        allowed = [value.strip() for value in settings.allowed_origins.split(",") if value.strip()]
+    else:
+        allowed = [value.strip() for value in origins if value.strip()]
+    secure_cookie = settings.cookie_secure
+    boot_restart_config = {key: settings.as_dict()[key] for key in RESTART_REQUIRED_FIELDS}
     session_requests = defaultdict(deque)
     branch_requests = defaultdict(deque)
     rate_lock = threading.Lock()
-    settings = Settings()
+
+    def _settings_response() -> dict:
+        current = settings.as_dict()
+        pending = [key for key in RESTART_REQUIRED_FIELDS
+                   if current.get(key) != boot_restart_config.get(key)]
+        return {**current, "restart_required": bool(pending),
+                "pending_restart_fields": pending,
+                "restart_required_fields": list(RESTART_REQUIRED_FIELDS)}
 
     def client_ip(request: Request) -> str:
         host = request.client.host if request.client else "unknown"
@@ -94,10 +116,10 @@ def create_app(*, database_path=None, collector=None, engine=None, searcher=None
     @asynccontextmanager
     async def lifespan(app):
         storage = Storage(database_path or os.getenv("DINELENS_DB_PATH", "var/dinelens.sqlite3"),
-                          share_days=int(os.getenv("DINELENS_SHARE_DAYS", "30")),
-                          raw_days=int(os.getenv("DINELENS_RAW_DAYS", "90")),
-                          report_days=int(os.getenv("DINELENS_REPORT_DAYS", "365")),
-                          cache_days=int(os.getenv("DINELENS_CACHE_DAYS", "30")))
+                          share_days=settings.share_days,
+                          raw_days=settings.raw_days,
+                          report_days=settings.report_days,
+                          cache_days=settings.cache_days)
         analyser = engine.analyse if engine is not None else configured_analyser(settings)
         manager = JobManager(storage=storage, collector=collector or Collector(), analyser=analyser)
         app.state.storage, app.state.manager = storage, manager
@@ -169,24 +191,33 @@ def create_app(*, database_path=None, collector=None, engine=None, searcher=None
                 **manager.status()}
 
     @app.get("/settings")
-    def get_settings(request: Request, _=Depends(admin)):
-        return request.app.state.settings.as_dict()
+    def get_settings(_=Depends(admin)):
+        return _settings_response()
 
     @app.put("/settings")
-    def put_settings(payload: SettingsUpdate, request: Request, _=Depends(admin)):
+    def put_settings(payload: SettingsUpdate, _=Depends(admin)):
         if payload.llm_url is not None and not payload.llm_url.startswith(("http://", "https://")):
             raise HTTPException(422, "llm_url must start with http:// or https://")
         try:
-            return request.app.state.settings.update(
+            settings.update(
                 llm_enabled=payload.llm_enabled,
                 llm_model=payload.llm_model,
                 llm_url=payload.llm_url,
                 llm_num_ctx=payload.llm_num_ctx,
                 llm_num_predict=payload.llm_num_predict,
                 llm_fallback_policy=payload.llm_fallback_policy,
+                score_method=payload.score_method,
+                share_days=payload.share_days,
+                raw_days=payload.raw_days,
+                report_days=payload.report_days,
+                cache_days=payload.cache_days,
+                allowed_origins=payload.allowed_origins,
+                cookie_secure=payload.cookie_secure,
+                web_url=payload.web_url,
             )
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
+        return _settings_response()
 
     @app.post("/owner-session")
     def create_session(request: Request, response: Response):
@@ -246,6 +277,26 @@ def create_app(*, database_path=None, collector=None, engine=None, searcher=None
         except ValueError as exc:
             raise HTTPException(409 if idempotency_key else 422, str(exc)) from exc
 
+    @app.post("/admin/jobs/{job_id}/retry")
+    def admin_retry_job(job_id: str, payload: JobRetryRequest, request: Request, _=Depends(admin)):
+        try:
+            result = request.app.state.manager.retry_job(job_id, payload.reason.strip())
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if not result.get("ok"):
+            raise HTTPException(404 if result.get("reason") == "not_found" else 409,
+                                result.get("reason") or "retry failed")
+        return result["job"]
+
+    @app.get("/admin/jobs/{job_id}/events")
+    def admin_job_events(job_id: str, request: Request, _=Depends(admin)):
+        job = request.app.state.manager.get_job(job_id)
+        if not job:
+            raise HTTPException(404, "job not found")
+        sanitized = {key: value for key, value in job.items() if key not in {"report", "owner_id"}}
+        return {"job_id": job_id, "job": sanitized,
+                "events": request.app.state.storage.job_events(job_id)}
+
     @app.get("/jobs", response_model=list[JobView])
     def list_jobs(request: Request, owner_id=Depends(owner)):
         return request.app.state.manager.list_jobs(owner_id)
@@ -290,7 +341,7 @@ def create_app(*, database_path=None, collector=None, engine=None, searcher=None
         share = found(request.app.state.storage.create_share(report_id, owner_id))
         origin = request.headers["origin"]
         local_web = origin + "/web/" if origin == str(request.base_url).rstrip("/") else origin + "/"
-        web_url = os.getenv("DINELENS_WEB_URL", local_web)
+        web_url = settings.web_url or local_web
         share["share_url"] = urljoin(web_url.rstrip("/") + "/", "report.html") + "#share=" + share.pop("token")
         return share
 
