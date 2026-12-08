@@ -47,6 +47,8 @@ DineLens/
 ## Notes
 
 - **Sources**: the analysis page offers AMap, Baidu and Meituan Takeaway. Meituan search follows the account's current H5 delivery location; the city-code field is optional and only used as a city hint for AMap/Baidu (Baidu browser search no longer requires it). Complete the first Meituan login and address selection from the CLI with `--headed`; the web/backend reuses the same `browser-profile/`.
+- **Fallback and cache**: when the confirmed source fails, the backend may safely fall back to another permitted source and reports `DATA_INCOMPLETE` with the missing source. Successful collections are reused for the same branch for up to 30 days (`DINELENS_CACHE_DAYS`); reports show the original collection time and `cache_reused`.
+- **Sharing**: owner reports can expand representative evidence to `full_text`; read-only share links expose only short quotations (no `full_text`) and keep the `noindex, nofollow` protection. The “disagree” toggle is page-memory only and resets on refresh, reopening from history or opening a share link.
 - The backend address is **not hardcoded**: the function reads the `BACKEND_URL`
   environment variable (Pages → Settings → Environment variables), e.g.
   `BACKEND_URL = https://your-tunnel-host.example.com`. Set it for Production *and*

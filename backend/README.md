@@ -23,6 +23,8 @@ Linux 与 macOS 可使用 `.venv/bin/python`。实际采集还需要执行 `pyth
 
 搜索复用 `main.search`、AMap/Baidu 官方元数据查询、浏览器搜索和美团外卖 H5。高德地图脚本未加载出候选时，使用同一浏览器会话查询地点接口，并保留验证码处理。百度浏览器搜索使用首页搜索框并捕获 `qt=spot`/`qt=s` 响应，评论优先请求 `ugcapi.baidu.com/richindex/2/comment`。美团通过 `fetchers.meituan.search_meituan` 解析 `openh5/search/globalpage`，采集复用 `fetchers.meituan.fetch_meituan`（`openh5/poi/comments`）。新增的 `cancel_check` 参数为可选参数，原有 CLI 调用继续有效。
 
+首选来源不可用或返回空结果时，可在安全匹配店名和城市后按美团、高德、百度顺序自动回退；取消异常立即中止，不回退。替代来源成功时报告写入 `sources`、`failed_sources` 和 `DATA_INCOMPLETE` 警告。成功采集按来源与门店缓存 30 天，报告记录 `collected_at` 与 `cache_reused`。只读分享仅返回短引用，不包含 `full_text`。
+
 规范化输入保持现有 `source / store / poi_id / author / rating / date / content / url / raw` 字段。数字评分字符串会被解析。AMap/Baidu/Meituan 按 1 至 5 分处理，其他来源需声明 `rating_min=1`、`rating_max=5`。无效或缺失评分单独排除，评论文本仍可参与摘要。来源或 `poi_id` 不匹配的记录会被拒收。美团主键支持 `wm_comment_id`，百度支持 `cmt_id` / `uniqkey`。
 
 API 搜索要求餐厅名称和城市。百度浏览器搜索不再要求 `city_code`（首页搜索框会拼接城市和关键词；传入时仍继续透传），高德可使用 `330100`。美团外卖搜索基于账号当前定位的周边范围，换城市需先在 H5 里切换收货地址。搜索结果保存在数据库中，创建任务使用服务器返回的 `branch_id` 并明确确认。
@@ -172,11 +174,11 @@ X-Admin-Token: <DINELENS_ADMIN_TOKEN>
 
 ## 持久化 取消与维护
 
-SQLite 文件默认位于 `var/dinelens.sqlite3`。迁移版本记录在 `schema_versions`，初始结构位于 `backend/migrations/001_initial.sql`，版本 2 的通知结构位于 `002_notifications.sql`。旧数据库启动时自动升级，已有报告会在首次通知轮询时补齐事件。
+SQLite 文件默认位于 `var/dinelens.sqlite3`。迁移版本记录在 `schema_versions`，初始结构位于 `backend/migrations/001_initial.sql`，版本 2 的通知结构位于 `002_notifications.sql`，版本 3 的同门店采集缓存位于 `003_branch_cache.sql`。迁移器按 `schema_versions` 中缺失的版本逐条重放，旧数据库启动时自动升级，已有报告会在首次通知轮询时补齐事件。
 
 任务、报告及历史通过同一事务提交，原文证据独立存储。取消与结果提交由现有 manager 锁串行化。进程重启后排队及未完成任务重新排队，已收集且未过期的检查点可复用，完成报告保持可读。单 worker 进程锁防止多实例写入同一数据库。
 
-默认期限为分享 30 天、原文与检查点 90 天、报告 365 天，可分别配置 `DINELENS_SHARE_DAYS`、`DINELENS_RAW_DAYS`、`DINELENS_REPORT_DAYS`。这是本版实现配置，最终期限由团队确认。服务启动、任务完成以及空闲时每分钟执行清理，也可手动运行。
+默认期限为分享 30 天、原文与检查点 90 天、报告 365 天，可分别配置 `DINELENS_SHARE_DAYS`、`DINELENS_RAW_DAYS`、`DINELENS_REPORT_DAYS`。同门店采集缓存默认 30 天，由 `DINELENS_CACHE_DAYS` 控制（0 关闭，实际不超过 `raw_days`）。这是本版实现配置，最终期限由团队确认。服务启动、任务完成以及空闲时每分钟执行清理，也可手动运行。
 
 ```powershell
 python -m backend.manage cleanup
@@ -206,4 +208,4 @@ $env:DINELENS_OLLAMA_URL='http://127.0.0.1:11434'
 python -m pytest backend/test_local_model_live.py -q
 ```
 
-默认测试不会启动浏览器或调用本机模型，因此跳过 24 项（22 个浏览器 E2E 测试 + 1 个本地 Ollama 实时测试 + 1 个本地 embedding 模型测试）；当前默认测试为 152 passed、24 skipped、29 subtests passed，开启 `DINELENS_BROWSER_TESTS=1` 后为 174 passed、2 skipped、29 subtests passed；单独开启 `DINELENS_OLLAMA_TESTS=1` 使用本机 `qwen2.5:7b` 可全绿通过（1 passed + 6 subtests）。浏览器测试使用真实页面、API、分析和数据库，并在采集边界注入固定样本。可选择 `chrome` 或安装 Playwright Chromium 后调整测试启动通道。测试、算法指标及真实来源检查记录位于 `docs/personal_delivery.md`、`docs/hybrid_review_analysis_phase1.md` 和 `docs/validation/`。
+默认测试不会启动浏览器或调用本机模型，因此跳过 24 项（22 个浏览器 E2E 测试 + 1 个本地 Ollama 实时测试 + 1 个本地 embedding 模型测试）；当前默认测试为 158 passed、24 skipped、29 subtests passed，开启 `DINELENS_BROWSER_TESTS=1` 后为 174 passed、2 skipped、29 subtests passed；单独开启 `DINELENS_OLLAMA_TESTS=1` 使用本机 `qwen2.5:7b` 可全绿通过（1 passed + 6 subtests）。浏览器测试使用真实页面、API、分析和数据库，并在采集边界注入固定样本。可选择 `chrome` 或安装 Playwright Chromium 后调整测试启动通道。测试、算法指标及真实来源检查记录位于 `docs/personal_delivery.md`、`docs/hybrid_review_analysis_phase1.md` 和 `docs/validation/`。

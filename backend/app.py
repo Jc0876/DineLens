@@ -91,7 +91,8 @@ def create_app(*, database_path=None, collector=None, engine=None, searcher=None
         storage = Storage(database_path or os.getenv("DINELENS_DB_PATH", "var/dinelens.sqlite3"),
                           share_days=int(os.getenv("DINELENS_SHARE_DAYS", "30")),
                           raw_days=int(os.getenv("DINELENS_RAW_DAYS", "90")),
-                          report_days=int(os.getenv("DINELENS_REPORT_DAYS", "365")))
+                          report_days=int(os.getenv("DINELENS_REPORT_DAYS", "365")),
+                          cache_days=int(os.getenv("DINELENS_CACHE_DAYS", "30")))
         analyser = engine.analyse if engine is not None else configured_analyser(settings)
         manager = JobManager(storage=storage, collector=collector or Collector(), analyser=analyser)
         app.state.storage, app.state.manager = storage, manager

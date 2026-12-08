@@ -21,7 +21,7 @@ class ManageTests(unittest.TestCase):
             output = StringIO()
             with patch.dict("os.environ", {"DINELENS_DB_PATH": str(Path(directory) / "test.db")}), redirect_stdout(output):
                 main(["migrate"])
-            self.assertEqual(json.loads(output.getvalue())["schema_version"], 2)
+            self.assertEqual(json.loads(output.getvalue())["schema_version"], 3)
 
     def test_jsonl_cli(self):
         with tempfile.TemporaryDirectory() as directory:

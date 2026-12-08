@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from pathlib import Path
 import tempfile
 import threading
@@ -7,7 +8,7 @@ from unittest.mock import MagicMock, Mock, patch
 
 from .analysis import AnalysisEngine
 from .job_manager import Job, JobCancelled, JobManager, NeedsOperator
-from .pipeline import Collector, max_reviews, search_branches
+from .pipeline import CollectedRows, Collector, max_reviews, search_branches
 from .storage import Storage
 from .test_analysis import BRANCH, row
 from .test_integration import FixedCollector, wait
@@ -44,7 +45,7 @@ class PipelineTests(unittest.TestCase):
             self.assertFalse(fetch.call_args.kwargs["headed"])
         with patch("fetchers.browser_fetch.fetch_amap", return_value=[]):
             with self.assertRaises(NeedsOperator):
-                Collector()(Job("job", "Test", branch=BRANCH), lambda: None)
+                Collector(enable_fallback=False)(Job("job", "Test", branch=BRANCH), lambda: None)
 
     def test_fetcher_cancel_happens_before_browser_launch(self):
         from fetchers.browser_fetch import fetch_amap, fetch_baidu
@@ -71,6 +72,112 @@ class PipelineTests(unittest.TestCase):
                       return_value=[row(rid=str(i)) for i in range(20)]):
             rows = Collector()(Job("job", "Test", branch=BRANCH), lambda: None)
             self.assertEqual(len(rows), 5)
+
+    def test_fallback_to_meituan_when_primary_empty(self):
+        branch = {"id": "p1", "source": "amap", "name": "Test", "city": "杭州", "address": "Addr"}
+        candidate = {"id": "V1", "source": "meituan", "name": "Test", "city": "杭州", "x": 113.5, "y": 22.3}
+        calls = []
+        def searcher(query, city, source):
+            calls.append((query, city, source))
+            return [candidate]
+        with patch("fetchers.browser_fetch.fetch_amap", return_value=[]), \
+                patch("fetchers.meituan.fetch_meituan",
+                      return_value=[row("味道不错", "5", "m1", source="meituan", poi_id="V1")]):
+            rows = Collector(enable_fallback=True, searcher=searcher)(
+                Job("job", "Test", branch=branch), lambda: None)
+        self.assertIsInstance(rows, CollectedRows)
+        self.assertEqual(rows.sources, ["meituan"])
+        self.assertEqual(rows.failed_sources[0]["source"], "amap")
+        self.assertEqual(rows.effective_branch["id"], "V1")
+        self.assertEqual(calls, [("Test", "杭州", "meituan")])
+
+    def test_all_sources_fail_lists_attempts(self):
+        branch = {"id": "p1", "source": "amap", "name": "Test", "city": "杭州", "address": "Addr"}
+        def searcher(query, city, source):
+            return [{"id": source + "-id", "source": source, "name": "Test", "city": "杭州"}]
+        with patch("fetchers.browser_fetch.fetch_amap", return_value=[]), \
+                patch("fetchers.browser_fetch.fetch_baidu", return_value=[]), \
+                patch("fetchers.meituan.fetch_meituan", return_value=[]):
+            with self.assertRaises(NeedsOperator) as ctx:
+                Collector(enable_fallback=True, searcher=searcher)(
+                    Job("job", "Test", branch=branch), lambda: None)
+        message = str(ctx.exception)
+        for source in ("amap", "meituan", "baidu"):
+            self.assertIn(source, message)
+
+    def test_cancellation_does_not_trigger_fallback(self):
+        branch = {"id": "p1", "source": "amap", "name": "Test", "city": "杭州", "address": "Addr"}
+        searcher = Mock(return_value=[])
+        with patch("fetchers.browser_fetch.fetch_amap", side_effect=JobCancelled):
+            with self.assertRaises(JobCancelled):
+                Collector(enable_fallback=True, searcher=searcher)(
+                    Job("job", "Test", branch=branch), lambda: None)
+        searcher.assert_not_called()
+
+    def test_job_manager_fallback_report_warns_and_skips_cache(self):
+        branch = {"id": "p1", "source": "amap", "name": "Test", "city": "杭州", "address": "Addr"}
+        candidate = {"id": "V1", "source": "meituan", "name": "Test", "city": "杭州", "x": 113.5, "y": 22.3}
+        with tempfile.TemporaryDirectory() as directory, \
+                patch("fetchers.browser_fetch.fetch_amap", return_value=[]), \
+                patch("fetchers.meituan.fetch_meituan",
+                      return_value=[row("味道不错", "5", "m1", source="meituan", poi_id="V1")]):
+            store = Storage(Path(directory) / "test.db")
+            manager = JobManager(storage=store, collector=Collector(
+                enable_fallback=True, searcher=lambda q, c, s: [candidate]),
+                analyser=AnalysisEngine().analyse)
+            manager.start_worker()
+            try:
+                created = manager.create_job("Test", branch=branch)
+                done = wait(manager, created["id"])
+            finally:
+                manager.shutdown()
+            self.assertEqual(done["state"], "done", done)
+            self.assertIn("DATA_INCOMPLETE", done["report"]["warnings"])
+            self.assertEqual(done["report"]["failed_sources"][0]["source"], "amap")
+            self.assertEqual(done["report"]["sources"], ["meituan"])
+            self.assertEqual(done["report"]["cache_reused"], False)
+            self.assertEqual(done["report"]["score"]["valid_count"], 1)
+            self.assertIsNone(store.branch_cache("amap", "p1"))
+            self.assertIsNone(store.branch_cache("meituan", "V1"))
+
+    def test_job_manager_reuses_cache_and_expires(self):
+        now = [1790000000.0]
+        def fake_now():
+            return datetime.fromtimestamp(now[0], timezone.utc).isoformat(timespec="seconds")
+        class CountingCollector:
+            source_mode = "live"
+            def __init__(self):
+                self.calls = 0
+            def __call__(self, job, check):
+                self.calls += 1
+                check()
+                return [row()]
+        with tempfile.TemporaryDirectory() as directory, \
+                patch("backend.job_manager._now", side_effect=fake_now):
+            store = Storage(Path(directory) / "cache.db", clock=lambda: now[0])
+            collector = CountingCollector()
+            manager = JobManager(storage=store, collector=collector, analyser=AnalysisEngine().analyse)
+            manager.start_worker()
+            try:
+                first = manager.create_job("Test", branch=BRANCH)
+                first_done = wait(manager, first["id"])
+                first_at = first_done["report"]["collected_at"]
+                self.assertEqual(collector.calls, 1)
+                self.assertFalse(first_done["report"]["cache_reused"])
+
+                second = manager.create_job("Test", branch=BRANCH)
+                second_done = wait(manager, second["id"])
+                self.assertEqual(collector.calls, 1)
+                self.assertTrue(second_done["report"]["cache_reused"])
+                self.assertEqual(second_done["report"]["collected_at"], first_at)
+
+                now[0] += 31 * 86400
+                third = manager.create_job("Test", branch=BRANCH)
+                third_done = wait(manager, third["id"])
+                self.assertEqual(collector.calls, 2)
+                self.assertFalse(third_done["report"]["cache_reused"])
+            finally:
+                manager.shutdown()
 
     def test_meituan_collector_passes_contract(self):
         branch = {"id": "V_poi", "source": "meituan", "name": "美团测试店",

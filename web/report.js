@@ -20,7 +20,8 @@ const warningLabels = { LOW_RATING_SAMPLE: '有效评分少于 5 条，分数受
   UNCERTAIN_REVIEWS_EXCLUDED: '部分评论无法由规则确定，已从报告中排除。',
   LLM_DISABLED: 'LLM 未启用，未判定评论已排除。', LLM_UNAVAILABLE: 'LLM 不可用，未判定评论已排除。',
   HIGH_REMOVAL_RATE: '超过半数评论在筛查中被剔除或排除，结果仅供参考。',
-  MISSING_REVIEW_DATES: '部分评论缺少可用日期，未计入综合评分。' };
+  MISSING_REVIEW_DATES: '部分评论缺少可用日期，未计入综合评分。',
+  DATA_INCOMPLETE: '数据不完整，部分评论来源不可用。' };
 
 function element(tag, text) {
   const node = document.createElement(tag);
@@ -47,27 +48,6 @@ function safeHttpUrl(value) {
   }
 }
 
-function disagreementKey(item) {
-  return ['dinelens', 'disagree', reportId || 'share', item.review_id, item.aspect, item.start].join(':');
-}
-
-function readDisagreement(key) {
-  try {
-    return sessionStorage.getItem(key) === '1';
-  } catch {
-    return false;
-  }
-}
-
-function writeDisagreement(key, pressed) {
-  try {
-    if (pressed) sessionStorage.setItem(key, '1');
-    else sessionStorage.removeItem(key);
-  } catch {
-    // storage may be unavailable in private mode; the toggle still works for this render.
-  }
-}
-
 function render(report) {
   container.replaceChildren();
   const branch = report.branch || {};
@@ -89,7 +69,14 @@ function render(report) {
     overview.append(fixture);
   }
   for (const warning of report.warnings || []) {
-    const message = element('p', warningLabels[warning] || warning);
+    let text = warningLabels[warning] || warning;
+    if (warning === 'DATA_INCOMPLETE' && Array.isArray(report.failed_sources) && report.failed_sources.length) {
+      const missing = [...new Set(report.failed_sources.map(item => sourceLabels[item.source] || item.source))];
+      const used = [...new Set((report.sources || []).map(source => sourceLabels[source] || source))];
+      text = '数据不完整（缺少来源：' + missing.join('、') + '）'
+        + (used.length ? '，本次结果来自替代来源：' + used.join('、') + '。' : '。');
+    }
+    const message = element('p', text);
     message.className = 'warning';
     overview.append(message);
   }
@@ -110,6 +97,7 @@ function render(report) {
   addMeta('数据来源', sources.map(source => sourceLabels[source] || source).join('、') || '未提供');
   addMeta('采集模式', mode);
   if (report.collected_at) addMeta('采集时间', formatDateTime(report.collected_at));
+  if (report.cache_reused === true) addMeta('数据复用', '已复用 30 天内采集缓存');
   if (report.generated_at) addMeta('分析时间', formatDateTime(report.generated_at));
   if (report.review_period && (report.review_period.start || report.review_period.end)) {
     addMeta('评论时间范围', (report.review_period.start ? formatDate(report.review_period.start) : '未知')
@@ -153,13 +141,13 @@ function render(report) {
 
   const quotes = element('section');
   quotes.append(element('h2', '评论原文依据'));
-  quotes.append(element('p', '标记仅保存在当前浏览器会话，不会修改已保存的报告。'));
+  quotes.append(element('p', '“不认同”标记仅对本次页面展示生效，刷新、重开或分享页仍显示系统原标签，不会修改已保存的报告或评分。'));
   if (!report.summary.length) quotes.append(element('p', '暂无可用的原文摘要。'));
   for (const item of report.summary) {
     const article = element('article');
     article.className = 'evidence-item';
     article.append(element('h3', (aspectLabels[item.aspect] || item.aspect) + ' · ' + polarityLabels[item.polarity]));
-    article.append(element('blockquote', item.quote ?? '这条原文证据已到期。'));
+    article.append(element('blockquote', item.quote ?? '这条原文证据已到期，完整原文已按保留策略清理。'));
     const idNote = element('small', '评论标识 ' + item.review_id);
     idNote.className = 'evidence-id';
     article.append(idNote);
@@ -179,17 +167,15 @@ function render(report) {
       link.rel = 'noopener noreferrer';
       actions.append(link);
     }
-    const key = disagreementKey(item);
-    let pressed = readDisagreement(key);
-    const disagree = element('button', pressed ? '已标记不认同（仅本次会话）' : '不认同此条');
+    let pressed = false;
+    const disagree = element('button', '不认同此条');
     disagree.type = 'button';
     disagree.className = 'disagree-btn';
     disagree.setAttribute('aria-pressed', pressed ? 'true' : 'false');
     disagree.addEventListener('click', () => {
       pressed = !pressed;
-      writeDisagreement(key, pressed);
       disagree.setAttribute('aria-pressed', pressed ? 'true' : 'false');
-      disagree.textContent = pressed ? '已标记不认同（仅本次会话）' : '不认同此条';
+      disagree.textContent = pressed ? '已标记不认同（仅本次页面）' : '不认同此条';
     });
     actions.append(disagree);
     article.append(actions);

@@ -22,12 +22,15 @@ def iso(timestamp):
 
 
 class Storage:
-    def __init__(self, path, *, share_days=30, raw_days=90, report_days=365, clock=time.time):
+    def __init__(self, path, *, share_days=30, raw_days=90, report_days=365, cache_days=30, clock=time.time):
         self.path = Path(path).resolve()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.share_days, self.raw_days, self.report_days = share_days, raw_days, report_days
         if min(share_days, raw_days, report_days) <= 0:
             raise ValueError("Retention periods must be positive")
+        if cache_days < 0:
+            raise ValueError("Cache retention must not be negative")
+        self.cache_days = cache_days
         self.clock = clock
         self.migrate()
 
@@ -54,12 +57,12 @@ class Storage:
             conn.close()
         with self.connection() as conn:
             conn.execute("CREATE TABLE IF NOT EXISTS schema_versions (version INTEGER PRIMARY KEY)")
-            version = conn.execute("SELECT COALESCE(MAX(version), 0) FROM schema_versions").fetchone()[0]
-            if version > 2:
+            applied = {row[0] for row in conn.execute("SELECT version FROM schema_versions")}
+            if max(applied, default=0) > 3:
                 raise RuntimeError("Database schema is newer than this application")
-            migrations = ((1, "001_initial.sql"), (2, "002_notifications.sql"))
+            migrations = ((1, "001_initial.sql"), (2, "002_notifications.sql"), (3, "003_branch_cache.sql"))
             for target, filename in migrations:
-                if target <= version:
+                if target in applied:
                     continue
                 sql = (Path(__file__).parent / "migrations" / filename).read_text(encoding="utf-8")
                 for statement in sql.split(";"):
@@ -259,8 +262,45 @@ class Storage:
             data = self._report(conn, row[0]) if row else None
             if not data:
                 return None
-            allowed = ("branch", "generated_at", "collected_at", "counts", "score", "aspects", "summary", "negative_rate_interval", "warnings", "versions", "review_period", "source_mode", "analysis_seconds", "sources", "sentiment_distribution", "rating_distribution")
-            return {k: data[k] for k in allowed if k in data}
+            allowed = ("branch", "generated_at", "collected_at", "counts", "score", "aspects", "summary", "negative_rate_interval", "warnings", "versions", "review_period", "source_mode", "analysis_seconds", "sources", "sentiment_distribution", "rating_distribution", "failed_sources", "cache_reused")
+            shared = {k: data[k] for k in allowed if k in data}
+            if "summary" in shared:
+                shared["summary"] = [{k: v for k, v in item.items() if k != "full_text"} for item in shared["summary"]]
+            return shared
+
+    def branch_cache(self, source, poi_id):
+        if self.cache_days <= 0:
+            return None
+        key = f"{source}:{poi_id}"
+        with self.connection() as conn:
+            row = conn.execute("SELECT payload,collected_at FROM branch_cache WHERE cache_key=? AND expires_at>?",
+                               (key, self.clock())).fetchone()
+            if not row:
+                return None
+            payload = json.loads(row["payload"])
+            return {"rows": payload.get("rows") or [], "collected_at": iso(row["collected_at"]),
+                    "source_mode": payload.get("source_mode", "live")}
+
+    def save_branch_cache(self, source, poi_id, rows, *, collected_at=None, source_mode="live"):
+        if self.cache_days <= 0:
+            return
+        if collected_at is None:
+            timestamp = self.clock()
+        elif isinstance(collected_at, (int, float)):
+            timestamp = float(collected_at)
+        else:
+            try:
+                timestamp = datetime.fromisoformat(str(collected_at)).timestamp()
+            except ValueError:
+                timestamp = self.clock()
+        ttl_days = min(self.cache_days, self.raw_days)
+        with self.connection() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO branch_cache(cache_key,source,poi_id,payload,collected_at,expires_at) "
+                "VALUES (?,?,?,?,?,?)",
+                (f"{source}:{poi_id}", source, str(poi_id), encode({"rows": list(rows), "source_mode": source_mode}),
+                 timestamp, timestamp + ttl_days * 86400),
+            )
 
     def cleanup(self):
         with self.connection() as conn:
@@ -268,7 +308,8 @@ class Storage:
             raw = conn.execute("DELETE FROM evidence WHERE expires_at<=?", (now,)).rowcount
             checkpoints = conn.execute("DELETE FROM checkpoints WHERE expires_at<=?", (now,)).rowcount
             reports = conn.execute("DELETE FROM reports WHERE expires_at<=?", (now,)).rowcount
-            return {"evidence": raw, "checkpoints": checkpoints, "reports": reports}
+            branch_cache = conn.execute("DELETE FROM branch_cache WHERE expires_at<=?", (now,)).rowcount
+            return {"evidence": raw, "checkpoints": checkpoints, "reports": reports, "branch_cache": branch_cache}
 
 
 class WorkerLock:

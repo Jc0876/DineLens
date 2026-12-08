@@ -74,7 +74,7 @@ class BrowserTests(unittest.TestCase):
                         self.assertEqual(disagree.get_attribute("aria-pressed"), "true")
                         page.reload()
                         page.get_by_role("heading", name="评论原文依据").wait_for()
-                        self.assertEqual(page.locator(".disagree-btn").first.get_attribute("aria-pressed"), "true")
+                        self.assertEqual(page.locator(".disagree-btn").first.get_attribute("aria-pressed"), "false")
                         if os.getenv("DINELENS_SCREENSHOT_PATH"):
                             screenshot = Path(os.environ["DINELENS_SCREENSHOT_PATH"])
                             screenshot.parent.mkdir(parents=True, exist_ok=True)
@@ -90,6 +90,7 @@ class BrowserTests(unittest.TestCase):
                         self.assertFalse(shared_page.locator("#sharing").is_visible())
                         self.assertEqual(shared_page.locator('meta[name="robots"]').get_attribute("content"), "noindex, nofollow")
                         shared_page.get_by_role("heading", name="方法说明与局限").wait_for()
+                        self.assertEqual(shared_page.locator("details.evidence-full").count(), 0)
                         page.get_by_role("button", name="撤销分享").click()
                         page.get_by_text("已撤销", exact=False).wait_for()
                         shared_page.reload()

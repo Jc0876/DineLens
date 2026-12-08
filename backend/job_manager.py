@@ -307,13 +307,42 @@ class JobManager:
             # Reuse collected input when recovering an unfinished analysis.
             rows = self.storage.checkpoint(job.id) if self.storage else None
             collected_at = (job.started_at or _now()) if rows is not None else None
+            cache_reused = False
+            failed_sources = []
+            used_sources = []
+            source_mode = getattr(self._collector, "source_mode", "live")
             if self._collector:
                 if rows is None:
-                    rows = self._collector(job, lambda: self.check_cancel(job.id))
-                    self._check_cancel(job)
-                    collected_at = _now()
-                    if self.storage:
-                        self.storage.checkpoint(job.id, rows)
+                    cached = None
+                    if self.storage and job.branch and job.branch.get("source") and job.branch.get("id"):
+                        cached = self.storage.branch_cache(job.branch["source"], str(job.branch["id"]))
+                    if cached and cached.get("rows"):
+                        rows = cached["rows"]
+                        collected_at = cached.get("collected_at") or _now()
+                        source_mode = cached.get("source_mode") or source_mode
+                        cache_reused = True
+                        used_sources = [job.branch["source"]]
+                        with self._lock:
+                            job.progress = "reusing cached reviews"
+                            self._save(job)
+                    else:
+                        rows = self._collector(job, lambda: self.check_cancel(job.id))
+                        self._check_cancel(job)
+                        collected_at = (
+                            datetime.fromtimestamp(self.storage.clock(), timezone.utc).isoformat()
+                            if self.storage else _now()
+                        )
+                        used_sources = list(getattr(rows, "sources", None) or [job.branch["source"]])
+                        failed_sources = list(getattr(rows, "failed_sources", None) or [])
+                        if self.storage:
+                            self.storage.checkpoint(job.id, list(rows))
+                            if not failed_sources:
+                                effective = getattr(rows, "effective_branch", None) or job.branch
+                                self.storage.save_branch_cache(
+                                    effective["source"], str(effective["id"]), list(rows),
+                                    collected_at=collected_at, source_mode=source_mode)
+                else:
+                    used_sources = [job.branch["source"]]
             else:
                 for step in range(1, self._collect_steps + 1):
                     self._check_cancel(job)
@@ -322,6 +351,7 @@ class JobManager:
                     with self._lock:
                         job.progress = f"collecting {step}/{self._collect_steps}"
                 collected_at = collected_at or _now()
+                used_sources = [job.branch["source"]] if job.branch else []
 
             with self._lock:
                 job.state = ANALYSING
@@ -330,10 +360,14 @@ class JobManager:
 
             # The application injects the configured analysis engine here.
             if self._analyser:
-                report = self._analyser(rows, job.branch, cancel_check=lambda: self.check_cancel(job.id),
+                analysis_branch = getattr(rows, "effective_branch", None) or job.branch
+                report = self._analyser(rows, analysis_branch, cancel_check=lambda: self.check_cancel(job.id),
                                         progress=lambda stage: self._progress(job, stage))
-                report["source_mode"] = getattr(self._collector, "source_mode", "live")
-                report["sources"] = [job.branch["source"]]
+                report["branch"] = job.branch
+                report["source_mode"] = source_mode
+                report["sources"] = used_sources or [job.branch["source"]]
+                report["failed_sources"] = failed_sources
+                report["cache_reused"] = bool(cache_reused)
             else:
                 for step in range(1, self._analyse_steps + 1):
                     self._check_cancel(job)
@@ -342,7 +376,13 @@ class JobManager:
                     with self._lock:
                         job.progress = f"analysing {step}/{self._analyse_steps}"
                 report = {"store": job.store, "summary": "minimal demo report; replace with real analysis"}
+                report["source_mode"] = source_mode
+                report["sources"] = used_sources or ([job.branch["source"]] if job.branch else [])
+                report["failed_sources"] = failed_sources
+                report["cache_reused"] = bool(cache_reused)
 
+            if failed_sources:
+                report["warnings"] = list(dict.fromkeys([*(report.get("warnings") or []), "DATA_INCOMPLETE"]))
             report["collected_at"] = collected_at or job.started_at or _now()
 
             # Commit point: no report/history if a cancel arrived before this.

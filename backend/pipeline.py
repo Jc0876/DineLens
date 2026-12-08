@@ -1,7 +1,9 @@
 """Connect the existing collection functions to the analysis engine."""
 from contextlib import contextmanager
+from difflib import SequenceMatcher
 from pathlib import Path
 import os
+import re
 import tempfile
 import threading
 
@@ -54,50 +56,133 @@ def browser_profile_lock(profile_dir: str, *, cancel_check=None, timeout: float 
         lock.release()
 
 
+class CollectedRows(list):
+    """Collected review rows with provenance for fallback and report warnings."""
+
+    def __init__(self, rows=(), *, sources=None, failed_sources=None, effective_branch=None):
+        super().__init__(rows)
+        self.sources = list(sources or [])
+        self.failed_sources = list(failed_sources or [])
+        self.effective_branch = effective_branch
+
+
+def fallback_enabled():
+    value = os.getenv("DINELENS_SOURCE_FALLBACK", "true").strip().lower()
+    return value not in {"0", "false", "no"}
+
+
+def _fallback_order(primary):
+    return tuple(source for source in ("meituan", "amap", "baidu") if source != primary)
+
+
+def _normalized_match_text(value):
+    return re.sub(r"[\s\W_]+", "", str(value or "").lower(), flags=re.UNICODE)
+
+
+def _normalized_city(value):
+    return _normalized_match_text(value).removesuffix("市")
+
+
+def _match_fallback_branch(store, city, candidates):
+    """Pick a safely matching branch from another source, avoiding wrong restaurants."""
+    target_name = _normalized_match_text(store)
+    target_city = _normalized_city(city)
+    if not target_name:
+        return None
+    best, best_score = None, (0, 0.0)
+    for candidate in candidates or []:
+        if not isinstance(candidate, dict) or not candidate.get("id"):
+            continue
+        name = _normalized_match_text(candidate.get("name"))
+        if not name:
+            continue
+        candidate_city = _normalized_city(candidate.get("city"))
+        if target_city and candidate_city and candidate_city != target_city:
+            continue
+        contains = target_name in name or name in target_name
+        ratio = SequenceMatcher(None, target_name, name).ratio()
+        if not contains and ratio < 0.8:
+            continue
+        score = (1 if contains else 0, ratio)
+        if score > best_score:
+            best, best_score = candidate, score
+    return best
+
+
 class Collector:
     source_mode = "live"
+
+    def __init__(self, *, enable_fallback=None, searcher=None):
+        self.enable_fallback = fallback_enabled() if enable_fallback is None else bool(enable_fallback)
+        self.searcher = searcher
+
+    def _collect_source(self, branch, store, profile_dir, cancel_check, output):
+        from fetchers import browser_fetch, meituan
+        with browser_profile_lock(profile_dir, cancel_check=cancel_check):
+            cancel_check()
+            source = branch.get("source")
+            if source == "amap":
+                rows = browser_fetch.fetch_amap(
+                    branch["id"], out_dir=Path(output), headed=False, max_scroll=10,
+                    profile_dir=profile_dir, cancel_check=cancel_check)
+            elif source == "baidu":
+                rows = browser_fetch.fetch_baidu(
+                    branch["id"], out_dir=Path(output), headed=False, max_pages=10, name=store,
+                    xy=(branch.get("x"), branch.get("y")), profile_dir=profile_dir,
+                    cancel_check=cancel_check)
+            elif source == "meituan":
+                rows = meituan.fetch_meituan(
+                    branch["id"], Path(output), headed=False, max_scroll=10,
+                    profile_dir=profile_dir, cancel_check=cancel_check, store=store,
+                    xy=(branch.get("x"), branch.get("y")))
+            else:
+                raise NeedsOperator("不支持这个评论来源。")
+            if not rows:
+                raise NeedsOperator("来源没有返回可用评论，请核查分店、登录状态及提取规则。")
+            return rows
 
     def __call__(self, job, cancel_check):
         if not job.branch or not job.branch.get("id") or not job.branch.get("city"):
             raise NeedsOperator("请先搜索并确认城市和具体分店，再创建分析任务。")
-        from fetchers import browser_fetch, meituan
         cancel_check()
+        primary = job.branch.get("source")
         profile_dir = os.getenv("DINELENS_BROWSER_PROFILE", str(Path("browser-profile").resolve()))
-        # Browser captures are temporary. The validated comments and report
-        # evidence are retained by the backend's configured database policy.
+        failed_sources = []
         try:
-            with browser_profile_lock(profile_dir, cancel_check=cancel_check):
-                cancel_check()
-                with tempfile.TemporaryDirectory(prefix="dinelens-collect-") as output:
-                    common = {"out_dir": Path(output), "headed": False, "max_scroll": 10,
-                              "profile_dir": profile_dir, "cancel_check": cancel_check}
-                    if job.branch["source"] == "amap":
-                        rows = browser_fetch.fetch_amap(job.branch["id"], **common)
-                    elif job.branch["source"] == "baidu":
-                        common.pop("max_scroll")
-                        rows = browser_fetch.fetch_baidu(job.branch["id"], max_pages=10, name=job.store,
-                                                          xy=(job.branch.get("x"), job.branch.get("y")), **common)
-                    elif job.branch["source"] == "meituan":
-                        rows = meituan.fetch_meituan(
-                            job.branch["id"],
-                            Path(output),
-                            headed=False,
-                            max_scroll=10,
-                            profile_dir=profile_dir,
-                            cancel_check=cancel_check,
-                            store=job.store,
-                            xy=(job.branch.get("x"), job.branch.get("y")),
-                        )
-                    else:
-                        raise NeedsOperator("不支持这个评论来源。")
-                    if not rows:
-                        raise NeedsOperator("来源没有返回可用评论，请核查分店、登录状态及提取规则。")
-                    return rows[:max_reviews()]
-        except (JobCancelled, InterruptedError, NeedsOperator):
+            with tempfile.TemporaryDirectory(prefix="dinelens-collect-") as output:
+                rows = self._collect_source(job.branch, job.store, profile_dir, cancel_check, output)
+            return CollectedRows(rows[:max_reviews()], sources=[primary], effective_branch=job.branch)
+        except (JobCancelled, InterruptedError):
             raise
         except (Exception, SystemExit) as exc:
+            failed_sources.append({"source": primary, "reason": str(exc) or exc.__class__.__name__})
+
+        if not self.enable_fallback:
+            raise NeedsOperator("首选来源不可用：" + "；".join(
+                f"{item['source']}: {item['reason']}" for item in failed_sources))
+
+        searcher = self.searcher or search_branches
+        for source in _fallback_order(primary):
             cancel_check()
-            raise NeedsOperator("评论来源不可用或要求人工验证，请检查采集器配置与浏览器登录状态。") from exc
+            try:
+                candidates = searcher(job.store, job.branch["city"], source)
+                matched = _match_fallback_branch(job.store, job.branch["city"], candidates)
+                if not matched:
+                    failed_sources.append({"source": source, "reason": "未找到匹配门店"})
+                    continue
+                branch = {**matched, "source": source}
+                with tempfile.TemporaryDirectory(prefix="dinelens-collect-") as output:
+                    rows = self._collect_source(branch, job.store, profile_dir, cancel_check, output)
+                return CollectedRows(
+                    rows[:max_reviews()], sources=[source], failed_sources=failed_sources,
+                    effective_branch=branch)
+            except (JobCancelled, InterruptedError):
+                raise
+            except (Exception, SystemExit) as exc:
+                failed_sources.append({"source": source, "reason": str(exc) or exc.__class__.__name__})
+
+        details = "；".join(f"{item['source']}: {item['reason']}" for item in failed_sources)
+        raise NeedsOperator("所有可用来源均失败：" + details)
 
 
 def search_branches(query, city, source, city_code=None):

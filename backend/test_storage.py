@@ -47,7 +47,25 @@ class StorageTests(unittest.TestCase):
         share = self.store.create_share(rid, self.owner)
         shared = self.store.shared_report(share["token"])
         self.assertEqual(shared["collected_at"], "2026-11-13T12:00:00+08:00")
-        self.assertEqual(shared["summary"][0]["full_text"], normalized_text(row()["content"]))
+        self.assertIn("quote", shared["summary"][0])
+        self.assertNotIn("full_text", shared["summary"][0])
+
+    def test_branch_cache_ttl_cleanup_and_disable(self):
+        self.store.save_branch_cache("amap", "p1", [row()], collected_at=self.now, source_mode="live")
+        cached = self.store.branch_cache("amap", "p1")
+        self.assertEqual(cached["rows"][0]["content"], row()["content"])
+        self.assertEqual(cached["source_mode"], "live")
+        self.assertTrue(cached["collected_at"])
+        self.now += 31 * 86400
+        self.assertIsNone(self.store.branch_cache("amap", "p1"))
+        self.assertEqual(self.store.cleanup()["branch_cache"], 1)
+
+        with tempfile.TemporaryDirectory() as directory:
+            disabled = Storage(Path(directory) / "cache.db", cache_days=0)
+            disabled.save_branch_cache("amap", "p1", [row()], collected_at=self.now)
+            self.assertIsNone(disabled.branch_cache("amap", "p1"))
+            with self.assertRaises(ValueError):
+                Storage(Path(directory) / "invalid.db", cache_days=-1)
 
     def test_atomic_rollback(self):
         job = asdict(Job("job1", "Test", owner_id=self.owner, state="analysing"))

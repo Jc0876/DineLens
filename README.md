@@ -65,6 +65,8 @@ Restaurant name + city
   `https://i.waimai.meituan.com/openh5/poi/comments` on the H5 menu page. The CLI
   can open the menu page directly from `poi_id_str` (plus optional coordinates);
   the first run needs `--headed` so the operator can complete login/verification.
+- If the confirmed source fails or returns no reviews, the collector can try other permitted sources in preference order (Meituan, then AMap, then Baidu) after a safe name/city match. Reports mark this as `DATA_INCOMPLETE` and list the missing source instead of hiding the fallback. Set `DINELENS_SOURCE_FALLBACK=false` to disable it.
+- Successful collections are cached per source + branch and reused for up to 30 days (`DINELENS_CACHE_DAYS`, capped by raw-retention days; `0` disables). The report records the original `collected_at`, `sources` and `cache_reused`.
 - Sessions are established by driving a real browser via **Playwright** with a persistent profile directory. All JSON responses seen by the page are intercepted and stored verbatim under `raw/` so results can be audited and re-parsed later.
 - **Risk-control handling**: the program detects slider/login challenges (including ones rendered inside iframes), waits for manual completion when running in headed mode, then reuses the verified session for subsequent requests.
 - Pagination follows `page_total` until exhausted; collected reviews are de-duplicated by `review_id`, with `(text, author, time)` as a fallback key.
@@ -99,12 +101,12 @@ Normalized review fields: `source, store, poi_id, author, rating, date, content,
   - **Bayesian weighted average** to correct small-sample distortion;
   - **Wilson interval** on the negative-review rate for confidence bounding;
   - **exponential time decay** so recent reviews weigh more.
-- The report shows sample size, rating distribution, representative quotes (with collapsible full review text and session-only "disagree" toggles), data sources, collection/analysis timestamps, methodology limitations, and what drives the score. Report and share pages carry `noindex, nofollow` metadata/headers and display scores to 1 decimal place.
+- The report shows sample size, rating distribution, representative quotes (with collapsible full review text and page-only "disagree" toggles), data sources, collection/analysis timestamps, cache reuse, methodology limitations, and what drives the score. Only the owner's report exposes `full_text`; read-only share pages keep short quotations only. Report and share pages carry `noindex, nofollow` metadata/headers and display scores to 1 decimal place.
 - The implemented default is `bayesian_time_v1`. Reviews without a usable date are excluded from numeric scoring and counted separately (`missing_dates`, `MISSING_REVIEW_DATES`); invalid/out-of-range ratings are counted in `invalid_ratings`. Wilson bounds are reported separately for the negative-review rate. Zero valid ratings produce a null score, and 1–4 ratings carry a low-sample warning. Mean-only and Bayesian-only modes support comparison.
 
 ### 6. Web application and control panel
 
-- The FastAPI service in `backend/` connects the existing collectors to analysis and SQLite persistence (per-job review cap configurable via `DINELENS_MAX_REVIEWS`, default `200`, range `1..1000`). The single-worker queue supports cooperative cancellation while queued, collecting or analysing, checkpoint recovery, private history, in-app and optional opt-in browser desktop notifications, and revocable read-only sharing.
+- The FastAPI service in `backend/` connects the existing collectors to analysis and SQLite persistence (per-job review cap configurable via `DINELENS_MAX_REVIEWS`, default `200`, range `1..1000`; same-branch cache via `DINELENS_CACHE_DAYS`, default `30`). The single-worker queue supports cooperative cancellation while queued, collecting or analysing, checkpoint recovery, private history, in-app and optional opt-in browser desktop notifications, and revocable read-only sharing with short quotations only.
 - The analysis page's source selector offers AMap, Baidu and Meituan Takeaway; the API accepts `/branches?source=meituan`, and `python -m backend.manage analyse --source meituan` analyses exported JSONL directly.
 - Open `/web/analysis.html` on the local backend, or `analysis.html` on Pages. See [`backend/README.md`](backend/README.md) for session/CSRF handoff, configuration and API details.
 - `admin/` is a local-only control panel on `127.0.0.1:8765` for backend/frontend/tunnel/Pages/LLM/database status, the LLM switch and log tailing. Start it with `start_all.bat`; setup and security notes are in [`admin/README.md`](admin/README.md).
