@@ -13,9 +13,12 @@ class HybridAssessor:
     model does not add one timeout per review.
     """
 
-    def __init__(self, llm=None, *, enabled: bool = False):
+    def __init__(self, llm=None, *, enabled: bool = False, fallback_policy: str = "exclude"):
+        if fallback_policy not in {"exclude", "retain_with_warning"}:
+            raise ValueError("fallback_policy must be exclude or retain_with_warning")
         self.llm = llm
         self.enabled = bool(enabled and llm is not None)
+        self.fallback_policy = fallback_policy
         self._unavailable = False
 
     def __call__(self, text):
@@ -42,13 +45,17 @@ class HybridAssessor:
             self._unavailable = True
             return self._fallback(rule, "LLM_UNAVAILABLE")
 
-    @staticmethod
-    def _fallback(rule, reason):
+    def _fallback(self, rule, reason):
         reasons = list(rule.get("reasons") or [])
         if reason not in reasons:
             reasons.append(reason)
+        decision = "uncertain"
+        if self.fallback_policy == "retain_with_warning":
+            decision = "retained"
+            if "LLM_FALLBACK_RETAINED" not in reasons:
+                reasons.append("LLM_FALLBACK_RETAINED")
         return {
-            "decision": "uncertain",
+            "decision": decision,
             "reasons": reasons,
             "spans": list(rule.get("spans") or []),
             "method": "rules_fallback",

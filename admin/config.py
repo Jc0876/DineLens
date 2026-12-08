@@ -22,6 +22,20 @@ def admin_port() -> int:
     return int(os.getenv("DINELENS_ADMIN_PORT", "8765"))
 
 
+def supervisor_port() -> int:
+    return int(os.getenv("DINELENS_SUPERVISOR_PORT", "8766"))
+
+
+def supervisor_url() -> str:
+    return os.getenv("DINELENS_SUPERVISOR_URL", f"http://127.0.0.1:{supervisor_port()}").rstrip("/")
+
+
+def backend_pid_file() -> Path:
+    raw = os.getenv("DINELENS_BACKEND_PID_FILE", "var/backend.pid")
+    path = Path(raw)
+    return path if path.is_absolute() else ROOT / path
+
+
 def db_path() -> Path:
     raw = os.getenv("DINELENS_DB_PATH", "var/dinelens.sqlite3")
     path = Path(raw)

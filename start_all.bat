@@ -26,14 +26,29 @@ if "%DINELENS_ADMIN_TOKEN%"=="" (
 set "PY=%~dp0.venv\Scripts\python.exe"
 set "ADMIN_PORT=%DINELENS_ADMIN_PORT%"
 if "%ADMIN_PORT%"=="" set "ADMIN_PORT=8765"
+set "SUPERVISOR_PORT=%DINELENS_SUPERVISOR_PORT%"
+if "%SUPERVISOR_PORT%"=="" set "SUPERVISOR_PORT=8766"
+
+"%PY%" -c "import socket,sys; s=socket.socket(); s.settimeout(0.5); sys.exit(0 if s.connect_ex(('127.0.0.1',%SUPERVISOR_PORT%))==0 else 1)" >nul 2>&1
+if errorlevel 1 (
+  echo Starting backend supervisor on http://127.0.0.1:%SUPERVISOR_PORT% ...
+  start "DineLens Supervisor" /min "%PY%" -m uvicorn admin.backend_supervisor:app --host 127.0.0.1 --port %SUPERVISOR_PORT%
+  "%PY%" admin\wait_port.py %SUPERVISOR_PORT% >nul 2>&1
+) else (
+  echo Backend supervisor already listening on 127.0.0.1:%SUPERVISOR_PORT%.
+)
 
 "%PY%" -c "import socket,sys; s=socket.socket(); s.settimeout(0.5); sys.exit(0 if s.connect_ex(('127.0.0.1',8000))==0 else 1)" >nul 2>&1
-if errorlevel 1 (
-  echo Starting backend on http://127.0.0.1:8000 ...
-  start "DineLens Backend" /min "%PY%" -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
-) else (
-  echo Backend already listening on 127.0.0.1:8000.
-)
+if not errorlevel 1 goto backend_running
+echo Requesting supervisor to start backend on http://127.0.0.1:8000 ...
+"%PY%" -c "import os,urllib.request; r=urllib.request.Request('http://127.0.0.1:%SUPERVISOR_PORT%/api/backend/start', method='POST', headers={'X-Admin-Token':os.environ.get('DINELENS_ADMIN_TOKEN','')}); urllib.request.urlopen(r, timeout=40).read()" >nul 2>&1
+if not errorlevel 1 goto backend_started
+echo Supervisor unavailable, starting backend directly ...
+start "DineLens Backend" /min "%PY%" -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
+goto backend_started
+:backend_running
+echo Backend already listening on 127.0.0.1:8000.
+:backend_started
 
 "%PY%" -c "import socket,sys; s=socket.socket(); s.settimeout(0.5); sys.exit(0 if s.connect_ex(('127.0.0.1',%ADMIN_PORT%))==0 else 1)" >nul 2>&1
 if errorlevel 1 (

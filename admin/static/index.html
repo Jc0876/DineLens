@@ -26,6 +26,27 @@
   <main>
     <section class="status-grid" id="status-grid" aria-live="polite"></section>
 
+    <section class="panel" id="backend-panel">
+      <div class="panel-head">
+        <h2>后端进程控制</h2>
+        <span id="backend-supervisor-status" class="hint"></span>
+      </div>
+      <p id="backend-state" class="hint">读取中...</p>
+      <div class="actions">
+        <button id="backend-start" type="button">启动后端</button>
+        <button id="backend-stop" type="button" class="secondary">优雅停止</button>
+        <button id="backend-drain-stop" type="button" class="secondary">当前任务完成后停止</button>
+        <button id="backend-restart" type="button" class="secondary">重启后端</button>
+        <button id="backend-guard" type="button" class="secondary">开启崩溃守护</button>
+        <button id="backend-log" type="button" class="secondary">查看后端日志</button>
+      </div>
+      <div id="backend-warning" class="warning" hidden>
+        <p id="backend-warning-text"></p>
+        <button id="backend-force-stop" type="button" class="danger">强制停止</button>
+      </div>
+      <p class="hint">操作通过独立 supervisor（127.0.0.1:8766）执行，控制面板不会直接启动或杀死后端进程。</p>
+    </section>
+
     <section class="panel" id="settings-panel">
       <div class="panel-head">
         <h2>LLM 配置</h2>
@@ -45,9 +66,28 @@
           <label for="llm-url">Ollama URL</label>
           <input id="llm-url" placeholder="http://127.0.0.1:11434" autocomplete="off">
         </div>
+        <div class="form-row">
+          <label for="llm-preset">模型预设</label>
+          <select id="llm-preset"></select>
+          <button type="button" id="apply-llm-preset" class="secondary">应用预设</button>
+        </div>
+        <div class="form-row">
+          <label for="llm-num-ctx">上下文 num_ctx</label>
+          <input id="llm-num-ctx" type="number" min="1024" max="32768" step="1">
+          <label for="llm-num-predict">输出 num_predict</label>
+          <input id="llm-num-predict" type="number" min="128" max="4096" step="1">
+        </div>
+        <div class="form-row">
+          <label for="llm-fallback-policy">模型不可用时的降级策略</label>
+          <select id="llm-fallback-policy">
+            <option value="exclude">排除不确定评论</option>
+            <option value="retain_with_warning">保留并附带警告</option>
+          </select>
+        </div>
         <div class="actions">
           <button type="submit">保存设置</button>
           <button type="button" id="test-llm" class="secondary">测试模型</button>
+          <button type="button" id="benchmark-llm" class="secondary">一键基准测试</button>
         </div>
         <p class="hint">关闭后，规则无法确定的评论会被排除，不进入评分和报告。保存只影响之后创建的任务。</p>
         <pre id="llm-result" class="result" hidden></pre>

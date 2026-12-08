@@ -13,7 +13,8 @@ const reasonLabels = { PROMOTIONAL_REVIEW_OFFER: '评论推广或有偿评价邀
   NO_CLEAR_SENTIMENT: '规则无法确定情感', LLM_DISABLED: 'LLM 未启用', LLM_UNAVAILABLE: 'LLM 不可用',
   SUSPICIOUS_PROMOTION: '疑似代写/刷评邀约', MODEL_FLAGGED: '模型判定为可疑',
   SPAM_OR_IRRELEVANT: '垃圾信息或与用餐无关', ORGANIZED_FAKE: '疑似组织化虚假评论',
-  NO_USABLE_DATE: '缺少可用评论日期' };
+  NO_USABLE_DATE: '缺少可用评论日期',
+  LLM_FALLBACK_RETAINED: '模型未启用或不可用，按降级策略保留了不确定评论。' };
 const warningLabels = { LOW_RATING_SAMPLE: '有效评分少于 5 条，分数受样本量限制。', NO_NUMERIC_RATINGS: '没有可用于计算的数字评分。',
   NO_USABLE_TEXT: '没有可用于生成摘要的评论文本。', NO_USABLE_EVIDENCE: '本次数据没有可用的评分或文本证据。',
   EVIDENCE_EXPIRED: '原文证据已到期，引用停止展示。', REJECTED_SOURCE_RECORDS: '部分记录因分店或来源不匹配被排除。',
@@ -21,7 +22,8 @@ const warningLabels = { LOW_RATING_SAMPLE: '有效评分少于 5 条，分数受
   LLM_DISABLED: 'LLM 未启用，未判定评论已排除。', LLM_UNAVAILABLE: 'LLM 不可用，未判定评论已排除。',
   HIGH_REMOVAL_RATE: '超过半数评论在筛查中被剔除或排除，结果仅供参考。',
   MISSING_REVIEW_DATES: '部分评论缺少可用日期，未计入综合评分。',
-  DATA_INCOMPLETE: '数据不完整，部分评论来源不可用。' };
+  DATA_INCOMPLETE: '数据不完整，部分评论来源不可用。',
+  LLM_FALLBACK_RETAINED: '模型未启用或不可用，按降级策略保留了不确定评论，结果仅供参考。' };
 
 function element(tag, text) {
   const node = document.createElement(tag);

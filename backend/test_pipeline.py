@@ -8,7 +8,8 @@ from unittest.mock import MagicMock, Mock, patch
 
 from .analysis import AnalysisEngine
 from .job_manager import Job, JobCancelled, JobManager, NeedsOperator
-from .pipeline import CollectedRows, Collector, max_reviews, search_branches
+from .pipeline import CollectedRows, Collector, configured_engine, max_reviews, search_branches
+from .settings import Settings
 from .storage import Storage
 from .test_analysis import BRANCH, row
 from .test_integration import FixedCollector, wait
@@ -72,6 +73,20 @@ class PipelineTests(unittest.TestCase):
                       return_value=[row(rid=str(i)) for i in range(20)]):
             rows = Collector()(Job("job", "Test", branch=BRANCH), lambda: None)
             self.assertEqual(len(rows), 5)
+
+    def test_configured_engine_honours_per_job_llm_override(self):
+        with tempfile.TemporaryDirectory() as directory:
+            settings = Settings(Path(directory) / "settings.json")
+            settings.update(llm_enabled=False, llm_num_ctx=4096, llm_num_predict=512,
+                            llm_fallback_policy="retain_with_warning")
+            enabled = configured_engine(settings, llm_enabled=True)
+            self.assertEqual(enabled.screening_mode, "rules+llm")
+            self.assertEqual(enabled.assessor.llm.num_ctx, 4096)
+            self.assertEqual(enabled.assessor.llm.num_predict, 512)
+            self.assertEqual(enabled.assessor.fallback_policy, "retain_with_warning")
+            disabled = configured_engine(settings, llm_enabled=False)
+            self.assertEqual(disabled.screening_mode, "rules")
+            self.assertEqual(disabled.assessor.fallback_policy, "retain_with_warning")
 
     def test_fallback_to_meituan_when_primary_empty(self):
         branch = {"id": "p1", "source": "amap", "name": "Test", "city": "杭州", "address": "Addr"}

@@ -3,8 +3,9 @@
 Local-only dashboard for the backend, local web UI, Cloudflare Tunnel, Pages, LLM and logs.
 
 It is intentionally **not** mounted on the public backend. It listens on
-`127.0.0.1:8765` only. Tunnel start/stop and frontend deploy controls are local;
-backend process control is not part of this phase.
+`127.0.0.1:8765` only. Tunnel start/stop, frontend deploy and backend process
+control are local; backend start/stop is proxied to a separate supervisor on
+`127.0.0.1:8766`.
 
 ## Start
 
@@ -48,9 +49,12 @@ Manual start:
 
 ## Settings
 
-The only editable settings in Phase 1 are the LLM switch, model and URL. They are
-written through the backend's `PUT /settings`, so they take effect for new jobs
-without restarting the backend.
+Editable settings are the LLM switch, model, URL, `num_ctx`, `num_predict` and the
+fallback policy (`exclude` / `retain_with_warning`). They are written through the
+backend's `PUT /settings`, so they take effect for new jobs without restarting the
+backend. The panel also exposes four presets (`rules_only`, `qwen3b_fast`,
+`qwen7b_balanced`, `qwen7b_long`) and a one-click benchmark covering screening and
+aspect samples, latency and JSON-failure rate.
 
 If the backend is offline, the panel reads `var/settings.json` for display but
 will not save changes.
@@ -62,10 +66,17 @@ All endpoints require `X-Admin-Token` and are bound to the local panel:
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/status` | Backend/local web/tunnel/Pages/LLM/DB/Git status |
+| GET | `/api/backend/status` | Supervisor and managed-backend status |
+| POST | `/api/backend/start` | Start the backend through the supervisor |
+| POST | `/api/backend/stop` | Graceful or forced stop (`force`, `drain`) |
+| POST | `/api/backend/restart` | Restart through the supervisor |
+| POST | `/api/backend/guard` | Enable/disable crash restart guard |
 | GET | `/api/settings` | Backend settings, falling back to `var/settings.json` |
-| PUT | `/api/settings` | Save LLM switch/model/URL through the backend |
+| PUT | `/api/settings` | Save LLM switch/model/URL/num_ctx/num_predict/fallback policy through the backend |
 | GET | `/api/llm/models` | Ollama model list |
-| POST | `/api/llm/test` | Real screening test with the saved model |
+| POST | `/api/llm/test` | Real screening test with the saved model and generation parameters |
+| GET | `/api/llm/presets` | Available model presets |
+| POST | `/api/llm/benchmark` | One-click screening/aspect benchmark with latency and JSON-failure stats |
 | GET | `/api/logs?source={backend,admin,tunnel}` | Tail a known log |
 | GET | `/api/job-errors` | Recent failed/needs_operator jobs |
 | POST | `/api/tunnel/test` | Public URL HTTP self-check |
@@ -78,8 +89,9 @@ All endpoints require `X-Admin-Token` and are bound to the local panel:
 | POST | `/api/tunnel/service` | Start or stop a local service |
 | POST | `/api/deploy` | Frontend deploy: `dry_run` preview or confirmed commit/push |
 
-No endpoint starts or stops the backend. The bridge uses the existing FastAPI,
-uvicorn and requests dependencies.
+The panel's `/api/backend/*` endpoints proxy to `DINELENS_SUPERVISOR_URL`. If the
+supervisor is offline, status degrades to `supervisor_offline` and write
+operations return 503; the other panel sections remain usable.
 
 ## Logs
 
@@ -97,6 +109,11 @@ does not read arbitrary paths.
 | `DINELENS_ADMIN_TOKEN` | empty | Required admin token; also used by the backend `/settings` |
 | `DINELENS_ADMIN_PORT` | `8765` | Panel port |
 | `DINELENS_BACKEND_URL` | `http://127.0.0.1:8000` | Backend base URL |
+| `DINELENS_SUPERVISOR_PORT` | `8766` | Local supervisor port |
+| `DINELENS_SUPERVISOR_URL` | `http://127.0.0.1:8766` | Supervisor base URL |
+| `DINELENS_BACKEND_PID_FILE` | `var/backend.pid` | Managed backend PID file |
+| `DINELENS_CACHE_DAYS` | `30` | Same-branch review cache days (0 disables) |
+| `DINELENS_SOURCE_FALLBACK` | `true` | Automatic fallback between permitted review sources |
 | `DINELENS_LOG_DIR` | `var/logs` | Log directory |
 | `DINELENS_SETTINGS_PATH` | `var/settings.json` | Settings file fallback |
 | `DINELENS_DB_PATH` | `var/dinelens.sqlite3` | SQLite path |
@@ -104,7 +121,7 @@ does not read arbitrary paths.
 ## Security
 
 - Bind only to `127.0.0.1`.
-- Do not expose port 8765 through Cloudflare Tunnel or a public reverse proxy.
+- Do not expose port 8765 (panel) or 8766 (supervisor) through Cloudflare Tunnel or a public reverse proxy.
 - The admin token is sent as `X-Admin-Token`; do not commit `var/admin_env.bat`.
 - Backend `/settings` rejects proxied requests carrying `CF-Connecting-IP`, and the Pages `/api/*` proxy blocks `/api/settings`.
 - `.env`, `.env.*` and `*.local.json` are ignored, and `var/` covers the
@@ -113,13 +130,13 @@ does not read arbitrary paths.
 
 ## Next updates
 
-Backend process start/stop is intentionally deferred; tunnel controls and frontend deploy are implemented below. The following are the planned and completed follow-up steps.
+Backend process start/stop and the LLM upgrades are implemented. The remaining items below are planned follow-ups.
 
-### 1. One-click backend start/stop
+### 1. One-click backend start/stop (implemented)
 
-Do **not** let the admin process directly `Popen`/`kill` uvicorn. The backend
-owns a worker thread, SQLite connections and in-flight jobs; a hard kill can
-leave tasks or the database in a bad state. Add a small **supervisor** process:
+The admin process never calls `Popen`/`kill` directly. It proxies to the local
+supervisor; the backend owns a worker thread, SQLite connections and in-flight
+jobs, so a hard kill can leave tasks or the database in a bad state.
 
 ```text
 Admin panel  →  backend_supervisor (127.0.0.1:8766)  →  uvicorn (127.0.0.1:8000)
@@ -197,7 +214,7 @@ Add validated fields for:
 Mark restart-required fields clearly. Retention is read when `Storage` is
 constructed, so the panel must not imply that changing it is hot.
 
-### 5. LLM upgrades
+### 5. LLM upgrades (implemented)
 
 - Model presets and a benchmark button (screening + aspect samples, latency,
   JSON-failure rate).

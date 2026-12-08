@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -194,6 +195,77 @@ class AnalysisTests(unittest.TestCase):
         session.post.return_value.json.return_value = {"message": {"content": '{"spans":[{"aspect":"food","polarity":"positive","quote_id":999}]}'}}
         with self.assertRaises(RuntimeError):
             OllamaAssessor("test", session=session)("different text")
+
+    def test_settings_llm_parameters_roundtrip_and_validation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            settings = Settings(path)
+            self.assertEqual(settings.llm_num_ctx, 8192)
+            self.assertEqual(settings.llm_num_predict, 768)
+            self.assertEqual(settings.llm_fallback_policy, "exclude")
+            settings.update(llm_num_ctx=4096, llm_num_predict=512,
+                            llm_fallback_policy="retain_with_warning")
+            reloaded = Settings(path)
+            self.assertEqual(reloaded.llm_num_ctx, 4096)
+            self.assertEqual(reloaded.llm_num_predict, 512)
+            self.assertEqual(reloaded.llm_fallback_policy, "retain_with_warning")
+            for kwargs in ({"llm_num_ctx": 100}, {"llm_num_ctx": 40000},
+                           {"llm_num_predict": 10}, {"llm_num_predict": 5000},
+                           {"llm_fallback_policy": "keep"}):
+                with self.subTest(kwargs=kwargs):
+                    with self.assertRaises(ValueError):
+                        reloaded.update(**kwargs)
+            from unittest.mock import patch
+
+            with patch.dict(os.environ, {
+                    "DINELENS_OLLAMA_NUM_CTX": "bad",
+                    "DINELENS_OLLAMA_NUM_PREDICT": "99999",
+                    "DINELENS_LLM_FALLBACK_POLICY": "unknown"}, clear=False):
+                fallback = Settings(Path(directory) / "env.json")
+                self.assertEqual(fallback.llm_num_ctx, 8192)
+                self.assertEqual(fallback.llm_num_predict, 768)
+                self.assertEqual(fallback.llm_fallback_policy, "exclude")
+
+    def test_ollama_uses_configured_parameters(self):
+        from unittest.mock import Mock
+        session = Mock()
+        session.post.return_value.json.return_value = {"message": {"content":
+            '{"spans":[{"aspect":"food","polarity":"positive","quote_id":0}]}'}}
+        OllamaAssessor("test", session=session, num_ctx=4096, num_predict=512)("food good")
+        options = session.post.call_args.kwargs["json"]["options"]
+        self.assertEqual(options["num_ctx"], 4096)
+        self.assertEqual(options["num_predict"], 1024)
+        with self.assertRaises(ValueError):
+            OllamaAssessor("test", session=session, num_ctx=100)
+        with self.assertRaises(ValueError):
+            OllamaAssessor("test", session=session, num_predict=9999)
+
+    def test_hybrid_retain_with_warning_policy(self):
+        assessor = HybridAssessor(llm=None, enabled=False, fallback_policy="retain_with_warning")
+        result = assessor("一般般")
+        self.assertEqual(result["decision"], "retained")
+        self.assertIn("LLM_DISABLED", result["reasons"])
+        self.assertIn("LLM_FALLBACK_RETAINED", result["reasons"])
+        self.assertEqual(result["method"], "rules_fallback")
+        analysis = AnalysisEngine(assessor).analyse([row("一般般", "4")], BRANCH)
+        self.assertIn("LLM_FALLBACK_RETAINED", analysis["warnings"])
+        self.assertIn("LLM_DISABLED", analysis["warnings"])
+
+        class DownLLM:
+            def __init__(self):
+                self.calls = 0
+            def screen(self, text, rule):
+                self.calls += 1
+                raise RuntimeError("down")
+
+        llm = DownLLM()
+        result = HybridAssessor(llm=llm, enabled=True,
+                                fallback_policy="retain_with_warning")("一般般")
+        self.assertEqual(result["decision"], "retained")
+        self.assertIn("LLM_UNAVAILABLE", result["reasons"])
+        self.assertIn("LLM_FALLBACK_RETAINED", result["reasons"])
+        with self.assertRaises(ValueError):
+            HybridAssessor(llm=None, enabled=False, fallback_policy="invalid")
 
     def test_ollama_uses_conservative_screening_and_preserves_complaints(self):
         from unittest.mock import Mock

@@ -29,6 +29,7 @@ class JobCreate(BaseModel):
     store: str = Field(min_length=1, max_length=200)
     branch_id: str | None = Field(default=None, max_length=128)
     branch_confirmed: StrictBool = False
+    llm_enabled: StrictBool | None = None
 
 
 class JobView(BaseModel):
@@ -44,12 +45,16 @@ class JobView(BaseModel):
     finished_at: str | None
     branch: dict | None = None
     report_id: str | None = None
+    llm_enabled: StrictBool | None = None
 
 
 class SettingsUpdate(BaseModel):
     llm_enabled: StrictBool
     llm_model: str | None = Field(default=None, max_length=200)
     llm_url: str | None = Field(default=None, max_length=500)
+    llm_num_ctx: int | None = Field(default=None, ge=1024, le=32768)
+    llm_num_predict: int | None = Field(default=None, ge=128, le=4096)
+    llm_fallback_policy: Literal["exclude", "retain_with_warning"] | None = None
 
 
 def create_app(*, database_path=None, collector=None, engine=None, searcher=None, origins=None):
@@ -171,11 +176,17 @@ def create_app(*, database_path=None, collector=None, engine=None, searcher=None
     def put_settings(payload: SettingsUpdate, request: Request, _=Depends(admin)):
         if payload.llm_url is not None and not payload.llm_url.startswith(("http://", "https://")):
             raise HTTPException(422, "llm_url must start with http:// or https://")
-        return request.app.state.settings.update(
-            llm_enabled=payload.llm_enabled,
-            llm_model=payload.llm_model,
-            llm_url=payload.llm_url,
-        )
+        try:
+            return request.app.state.settings.update(
+                llm_enabled=payload.llm_enabled,
+                llm_model=payload.llm_model,
+                llm_url=payload.llm_url,
+                llm_num_ctx=payload.llm_num_ctx,
+                llm_num_predict=payload.llm_num_predict,
+                llm_fallback_policy=payload.llm_fallback_policy,
+            )
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
 
     @app.post("/owner-session")
     def create_session(request: Request, response: Response):
@@ -227,7 +238,9 @@ def create_app(*, database_path=None, collector=None, engine=None, searcher=None
                 raise HTTPException(422, "请确认目标分店。")
             branch = found(request.app.state.storage.branch(payload.branch_id))
         try:
-            value = request.app.state.manager.create_job(payload.store, owner_id=owner_id, branch=branch, idempotency_key=idempotency_key)
+            value = request.app.state.manager.create_job(payload.store, owner_id=owner_id, branch=branch,
+                                                         idempotency_key=idempotency_key,
+                                                         llm_enabled=payload.llm_enabled)
             response.headers["Location"] = "jobs/" + value["id"]
             return value
         except ValueError as exc:

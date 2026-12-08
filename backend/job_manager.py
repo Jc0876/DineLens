@@ -14,6 +14,7 @@ State machine:
 
 from __future__ import annotations
 
+import inspect
 import queue
 import threading
 import time
@@ -63,6 +64,7 @@ class Job:
     branch: dict | None = None
     report_id: str | None = None
     operator_note: str | None = None
+    llm_enabled: bool | None = None
 
     def snapshot(self) -> dict:
         """Return a JSON-safe copy for the API/frontend."""
@@ -175,7 +177,8 @@ class JobManager:
             result["report"] = self.storage.report(job.report_id, job.owner_id)
         return result
 
-    def create_job(self, store: str, *, owner_id="", branch=None, idempotency_key=None) -> dict:
+    def create_job(self, store: str, *, owner_id="", branch=None, idempotency_key=None,
+                   llm_enabled=None) -> dict:
         store = (store or "").strip()
         if not store:
             raise ValueError("store is required")
@@ -184,11 +187,15 @@ class JobManager:
             request_hash = None
             if self.storage:
                 from .storage import token_hash, encode
-                request_hash = token_hash(encode({"store": store, "branch": branch}))
+                request = {"store": store, "branch": branch}
+                if llm_enabled is not None:
+                    request["llm_enabled"] = bool(llm_enabled)
+                request_hash = token_hash(encode(request))
                 existing = self.storage.existing_job(owner_id, idempotency_key, request_hash)
                 if existing:
                     return self._snapshot(self._jobs[existing])
-            job = Job(id=uuid.uuid4().hex, store=store, owner_id=owner_id, branch=branch)
+            job = Job(id=uuid.uuid4().hex, store=store, owner_id=owner_id, branch=branch,
+                      llm_enabled=None if llm_enabled is None else bool(llm_enabled))
             if self.storage:
                 self.storage.save_job(asdict(job), key=idempotency_key, request_hash=request_hash)
             self._jobs[job.id] = job
@@ -361,8 +368,20 @@ class JobManager:
             # The application injects the configured analysis engine here.
             if self._analyser:
                 analysis_branch = getattr(rows, "effective_branch", None) or job.branch
-                report = self._analyser(rows, analysis_branch, cancel_check=lambda: self.check_cancel(job.id),
-                                        progress=lambda stage: self._progress(job, stage))
+                analyse_kwargs = {
+                    "cancel_check": lambda: self.check_cancel(job.id),
+                    "progress": lambda stage: self._progress(job, stage),
+                }
+                if job.llm_enabled is not None:
+                    try:
+                        parameters = inspect.signature(self._analyser).parameters
+                    except (TypeError, ValueError):
+                        parameters = {}
+                    if "llm_enabled" in parameters or any(
+                            parameter.kind == inspect.Parameter.VAR_KEYWORD
+                            for parameter in parameters.values()):
+                        analyse_kwargs["llm_enabled"] = job.llm_enabled
+                report = self._analyser(rows, analysis_branch, **analyse_kwargs)
                 report["branch"] = job.branch
                 report["source_mode"] = source_mode
                 report["sources"] = used_sources or [job.branch["source"]]

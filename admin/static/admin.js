@@ -1,5 +1,6 @@
 const $ = (id) => document.getElementById(id);
 let token = sessionStorage.getItem("dinelens-admin-token") || "";
+let presetData = {};
 let statusTimer = null;
 let logTimer = null;
 let logSource = "backend";
@@ -10,6 +11,7 @@ let statusBusy = false;
 let logBusy = false;
 let tunnelControl = null;
 let tunnelActionTimer = null;
+let backendBusy = false;
 
 function toast(text, error = false) {
   const node = $("toast");
@@ -238,18 +240,109 @@ async function loadStatus() {
   }
 }
 
+async function loadBackendControl() {
+  const status = $("backend-supervisor-status");
+  const state = $("backend-state");
+  const warning = $("backend-warning");
+  try {
+    const data = await api("/api/backend/status");
+    const online = Boolean(data.supervisor_online);
+    status.textContent = online ? "supervisor 在线" : "supervisor 离线";
+    if (!online) {
+      state.textContent = "Supervisor 未启动：" + (data.error || "127.0.0.1:8766 不可达");
+    } else {
+      const labels = { running: "运行中", starting: "启动中", stopped: "已停止",
+        crashed: "已崩溃", failed: "启动失败", unhealthy: "进程未就绪", stop_timeout: "停止超时" };
+      state.textContent = (labels[data.state] || data.state) +
+        (data.pid ? " · PID " + data.pid : "") + " · 端口 " + data.port +
+        " · 崩溃 " + data.crash_count + " 次" +
+        (data.last_exit_code !== null && data.last_exit_code !== undefined ? "（最近退出码 " + data.last_exit_code + "）" : "");
+      $("backend-guard").textContent = data.guard ? "关闭崩溃守护" : "开启崩溃守护";
+    }
+    warning.hidden = !(online && data.state === "stop_timeout");
+    if (!warning.hidden) $("backend-warning-text").textContent = "优雅停止超时。确认后端已保存检查点后，可执行强制停止。";
+    for (const id of ["backend-start", "backend-stop", "backend-drain-stop", "backend-restart", "backend-guard"]) {
+      $(id).disabled = backendBusy || !online;
+    }
+    $("backend-force-stop").disabled = backendBusy || !online;
+  } catch (error) {
+    status.textContent = "supervisor 状态读取失败";
+    state.textContent = error.message;
+    warning.hidden = true;
+  }
+}
+
+async function backendAction(path, payload, label) {
+  if (backendBusy) return;
+  backendBusy = true;
+  await loadBackendControl();
+  try {
+    const data = await api(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload || {}),
+    });
+    if (data.state === "stop_timeout" || data.state === "port_occupied" || data.ok === false) {
+      toast(data.message || data.error || (label + "失败"), true);
+    } else {
+      toast(label + "完成。");
+    }
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    backendBusy = false;
+    await loadBackendControl();
+    await loadStatus();
+  }
+}
+
 async function loadSettings() {
   try {
     const data = await api("/api/settings");
     $("llm-enabled").checked = Boolean(data.llm_enabled);
     $("llm-model").value = data.llm_model || "";
     $("llm-url").value = data.llm_url || "";
+    $("llm-num-ctx").value = data.llm_num_ctx ?? 8192;
+    $("llm-num-predict").value = data.llm_num_predict ?? 768;
+    $("llm-fallback-policy").value = data.llm_fallback_policy || "exclude";
     $("settings-source").textContent = data.source === "backend"
       ? "来源：运行中的后端"
       : "来源：本地 settings 文件（" + (data.backend_error || "后端离线") + "）";
   } catch (error) {
     toast(error.message, true);
   }
+}
+
+async function loadPresets() {
+  try {
+    const data = await api("/api/llm/presets");
+    const select = $("llm-preset");
+    select.replaceChildren();
+    presetData = {};
+    for (const preset of data.items || []) {
+      presetData[preset.id] = preset.settings || {};
+      const option = document.createElement("option");
+      option.value = preset.id;
+      option.textContent = preset.name;
+      option.title = preset.description || "";
+      select.append(option);
+    }
+  } catch {
+    /* presets are optional; manual settings still work */
+  }
+}
+
+function applyLLMPreset() {
+  const select = $("llm-preset");
+  const preset = [...select.options].find(option => option.value === select.value);
+  if (!preset) return;
+  const data = presetData[preset.value];
+  if (!data) return;
+  $("llm-enabled").checked = Boolean(data.llm_enabled);
+  if (data.llm_model) $("llm-model").value = data.llm_model;
+  if (data.llm_num_ctx) $("llm-num-ctx").value = data.llm_num_ctx;
+  if (data.llm_num_predict) $("llm-num-predict").value = data.llm_num_predict;
+  toast("已填入预设：" + preset.textContent + "。点击保存设置后生效。");
 }
 
 async function loadModels() {
@@ -280,6 +373,9 @@ async function saveSettings(event) {
         llm_enabled: $("llm-enabled").checked,
         llm_model: $("llm-model").value.trim(),
         llm_url: $("llm-url").value.trim(),
+        llm_num_ctx: Number($("llm-num-ctx").value),
+        llm_num_predict: Number($("llm-num-predict").value),
+        llm_fallback_policy: $("llm-fallback-policy").value,
       }),
     });
     toast("LLM 设置已保存，对新任务生效。");
@@ -303,6 +399,46 @@ async function testLLM() {
     const data = await api("/api/llm/test", { method: "POST" });
     result.textContent = JSON.stringify(data, null, 2);
     toast("模型测试通过，耗时 " + data.seconds + "s。");
+  } catch (error) {
+    result.textContent = error.message;
+    toast(error.message, true);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function benchmarkLLM() {
+  const button = $("benchmark-llm");
+  const result = $("llm-result");
+  button.disabled = true;
+  result.hidden = false;
+  result.textContent = "基准测试中...";
+  try {
+    const data = await api("/api/llm/benchmark", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        llm_model: $("llm-model").value.trim(),
+        llm_url: $("llm-url").value.trim(),
+        llm_num_ctx: Number($("llm-num-ctx").value) || undefined,
+        llm_num_predict: Number($("llm-num-predict").value) || undefined,
+      }),
+    });
+    const lines = [
+      "模型：" + data.model + " · ctx " + data.num_ctx + " · predict " + data.num_predict,
+      "完成 " + data.completed + "/" + data.total_samples + " · JSON 失败 " + data.json_failures +
+        "（" + (data.json_failure_rate * 100).toFixed(1) + "%）",
+      "筛查准确度 " + (data.screening_accuracy * 100).toFixed(1) + "% · 平均 " +
+        data.avg_seconds + "s · p95 " + data.p95_seconds + "s · 总计 " + data.total_seconds + "s",
+      "",
+    ];
+    for (const sample of data.samples || []) {
+      lines.push("[" + sample.kind + "] " + sample.sample + " -> " + (sample.decision || "error") +
+        (sample.decision && sample.decision !== sample.expected_decision ? " (expected " + sample.expected_decision + ")" : "") +
+        " · " + sample.seconds + "s" + (sample.error ? " · " + sample.error : ""));
+    }
+    result.textContent = lines.join("\n");
+    toast("基准测试完成。");
   } catch (error) {
     result.textContent = error.message;
     toast(error.message, true);
@@ -669,8 +805,8 @@ async function start() {
   }
   $("token-modal").hidden = true;
   $("logout").hidden = false;
-  await Promise.allSettled([loadStatus(), loadSettings(), loadModels(), loadLogs(), loadJobErrors(),
-    loadTunnelControl()]);
+  await Promise.allSettled([loadStatus(), loadSettings(), loadModels(), loadPresets(), loadLogs(), loadJobErrors(),
+    loadTunnelControl(), loadBackendControl()]);
   if (!token) {
     $("logout").hidden = true;
     return;
@@ -690,6 +826,41 @@ $("token-form").addEventListener("submit", async event => {
 
 $("llm-form").addEventListener("submit", saveSettings);
 $("test-llm").addEventListener("click", testLLM);
+$("apply-llm-preset").addEventListener("click", applyLLMPreset);
+$("benchmark-llm").addEventListener("click", benchmarkLLM);
+$("backend-start").addEventListener("click", () => backendAction("/api/backend/start", null, "启动后端"));
+$("backend-stop").addEventListener("click", () => {
+  if (confirm("优雅停止后端？正在运行的任务会先完成检查点保存。")) {
+    backendAction("/api/backend/stop", { force: false, drain: false }, "停止后端");
+  }
+});
+$("backend-drain-stop").addEventListener("click", () => {
+  if (confirm("等待当前任务完成后再停止后端？")) {
+    backendAction("/api/backend/stop", { force: false, drain: true }, "等待任务并停止后端");
+  }
+});
+$("backend-restart").addEventListener("click", () => {
+  if (confirm("重启后端？服务会短暂中断。")) {
+    backendAction("/api/backend/restart", { force: false, drain: false }, "重启后端");
+  }
+});
+$("backend-guard").addEventListener("click", async () => {
+  try {
+    const data = await api("/api/backend/status");
+    await backendAction("/api/backend/guard", { enabled: !data.guard },
+      data.guard ? "关闭崩溃守护" : "开启崩溃守护");
+  } catch (error) { toast(error.message, true); }
+});
+$("backend-force-stop").addEventListener("click", () => {
+  if (confirm("强制停止后端？未保存的检查点可能丢失。")) {
+    backendAction("/api/backend/stop", { force: true, drain: false }, "强制停止后端");
+  }
+});
+$("backend-log").addEventListener("click", () => {
+  const tab = $("log-tabs").querySelector('button[data-source="backend"]');
+  if (tab) tab.click();
+  $("log-tabs").closest("section").scrollIntoView({ behavior: "smooth" });
+});
 $("deploy-preview").addEventListener("click", () => runDeploy(true));
 $("deploy-run").addEventListener("click", () => runDeploy(false));
 $("tunnel-start").addEventListener("click", () => startTunnelAction("start"));
@@ -700,7 +871,7 @@ $("tunnel-profile-use").addEventListener("click", useTunnelProfile);
 $("tunnel-service-start").addEventListener("click", () => tunnelServiceAction("start"));
 $("tunnel-service-stop").addEventListener("click", () => tunnelServiceAction("stop"));
 $("tunnel-port-apply").addEventListener("click", applyTunnelPort);
-$("refresh").addEventListener("click", () => { loadStatus(); loadLogs(); loadJobErrors(); loadTunnelControl(); });
+$("refresh").addEventListener("click", () => { loadStatus(); loadLogs(); loadJobErrors(); loadTunnelControl(); loadBackendControl(); });
 $("refresh-errors").addEventListener("click", loadJobErrors);
 $("logout").addEventListener("click", () => {
   clearTimers();

@@ -52,11 +52,11 @@ class IntegrationTests(unittest.TestCase):
         self.path = Path(self.temp.name) / "test.db"
         self.settings_path = Path(self.temp.name) / "settings.json"
 
-    def app(self, collector=None, settings_path=None, searcher=None):
+    def app(self, collector=None, settings_path=None, searcher=None, engine=None):
         path = Path(settings_path or self.settings_path)
         with patch.dict(os.environ, {"DINELENS_SETTINGS_PATH": str(path)}, clear=False):
             return create_app(database_path=self.path, collector=collector or FixedCollector(),
-                              searcher=searcher or (lambda q, city, source, **kwargs: [BRANCH]),
+                              engine=engine, searcher=searcher or (lambda q, city, source, **kwargs: [BRANCH]),
                               origins=["http://testserver"])
 
     def session(self, client):
@@ -295,15 +295,60 @@ class IntegrationTests(unittest.TestCase):
                 self.assertFalse(current.json()["llm_enabled"])
                 updated = client.put("/settings", headers=headers,
                                      json={"llm_enabled": True, "llm_model": "qwen2.5:3b",
-                                           "llm_url": "http://127.0.0.1:11434"})
+                                           "llm_url": "http://127.0.0.1:11434",
+                                           "llm_num_ctx": 4096, "llm_num_predict": 512,
+                                           "llm_fallback_policy": "retain_with_warning"})
                 self.assertEqual(updated.status_code, 200, updated.text)
                 self.assertTrue(updated.json()["llm_enabled"])
-                self.assertTrue(Settings(settings_path).llm_enabled)
+                self.assertEqual(updated.json()["llm_num_ctx"], 4096)
+                self.assertEqual(updated.json()["llm_num_predict"], 512)
+                self.assertEqual(updated.json()["llm_fallback_policy"], "retain_with_warning")
+                saved = Settings(settings_path)
+                self.assertTrue(saved.llm_enabled)
+                self.assertEqual(saved.llm_num_ctx, 4096)
+                self.assertEqual(saved.llm_num_predict, 512)
+                self.assertEqual(saved.llm_fallback_policy, "retain_with_warning")
                 invalid = client.put("/settings", headers=headers,
                                      json={"llm_enabled": False, "llm_url": "ftp://bad"})
                 self.assertEqual(invalid.status_code, 422)
+                self.assertEqual(client.put("/settings", headers=headers,
+                                            json={"llm_enabled": True, "llm_num_ctx": 100}).status_code, 422)
+                self.assertEqual(client.put("/settings", headers=headers,
+                                            json={"llm_enabled": True, "llm_fallback_policy": "keep"}).status_code, 422)
                 proxied = client.get("/settings", headers={**headers, "CF-Connecting-IP": "203.0.113.9"})
                 self.assertEqual(proxied.status_code, 403)
+
+    def test_job_llm_override_and_idempotency_conflict(self):
+        class RecordingEngine:
+            def __init__(self):
+                self.values = []
+            def analyse(self, rows, branch, *, llm_enabled=None, **kwargs):
+                self.values.append(llm_enabled)
+                return AnalysisEngine().analyse(rows, branch, **kwargs)
+
+        engine = RecordingEngine()
+        app = self.app(engine=engine)
+        with TestClient(app) as client:
+            headers = self.session(client)
+            branch = client.get("/branches", params={"q": "Test", "city": "杭州"}).json()["items"][0]
+            payload = {"store": "Test", "branch_id": branch["branch_id"], "branch_confirmed": True}
+            first = client.post("/jobs", headers=headers, json={**payload, "llm_enabled": True})
+            self.assertEqual(first.status_code, 201, first.text)
+            self.assertIs(first.json()["llm_enabled"], True)
+            wait(app.state.manager, first.json()["id"])
+            second = client.post("/jobs", headers=headers, json={**payload, "llm_enabled": False})
+            self.assertEqual(second.status_code, 201, second.text)
+            self.assertIs(second.json()["llm_enabled"], False)
+            wait(app.state.manager, second.json()["id"])
+            self.assertEqual(engine.values, [True, False])
+
+            keyed = {**payload, "llm_enabled": True}
+            third = client.post("/jobs", headers={**headers, "Idempotency-Key": "llm-key"}, json=keyed)
+            self.assertEqual(third.status_code, 201)
+            wait(app.state.manager, third.json()["id"])
+            conflict = client.post("/jobs", headers={**headers, "Idempotency-Key": "llm-key"},
+                                   json={**payload, "llm_enabled": False})
+            self.assertEqual(conflict.status_code, 409)
 
     def test_branches_requires_session_and_rate_limits(self):
         app = self.app()

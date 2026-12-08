@@ -201,16 +201,20 @@ def search_branches(query, city, source, city_code=None):
         return search(source, query, city, city_code, False, Path(output), config, profile_dir, "auto")
 
 
-def configured_engine(settings=None):
+def configured_engine(settings=None, *, llm_enabled=None):
     settings = settings or Settings()
     method = os.getenv("DINELENS_SCORE_METHOD", "bayesian_time_v1")
-    if settings.llm_enabled:
+    effective = settings.llm_enabled if llm_enabled is None else bool(llm_enabled)
+    if effective:
         model = settings.llm_model
-        llm = OllamaAssessor(model, settings.llm_url)
-        assessor = HybridAssessor(llm=llm, enabled=True)
+        llm = OllamaAssessor(model, settings.llm_url,
+                             num_ctx=settings.llm_num_ctx, num_predict=settings.llm_num_predict)
+        assessor = HybridAssessor(llm=llm, enabled=True,
+                                  fallback_policy=settings.llm_fallback_policy)
         return AnalysisEngine(assessor, model_version="hybrid:" + model + ":" + llm.version,
                               score_method=method, screening_mode="rules+llm")
-    assessor = HybridAssessor(llm=None, enabled=False)
+    assessor = HybridAssessor(llm=None, enabled=False,
+                              fallback_policy=settings.llm_fallback_policy)
     return AnalysisEngine(assessor, model_version="rules:vader3.3.2_zh_domain_v1",
                           score_method=method, screening_mode="rules")
 
@@ -219,7 +223,7 @@ def configured_analyser(settings=None):
     """Build an analyser that reads the current LLM switch when a job starts."""
     settings = settings or Settings()
 
-    def analyse(rows, branch, **kwargs):
-        return configured_engine(settings).analyse(rows, branch, **kwargs)
+    def analyse(rows, branch, *, llm_enabled=None, **kwargs):
+        return configured_engine(settings, llm_enabled=llm_enabled).analyse(rows, branch, **kwargs)
 
     return analyse

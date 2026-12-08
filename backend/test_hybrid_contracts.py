@@ -98,7 +98,7 @@ class HybridContractTests(unittest.TestCase):
     def test_settings_snapshot_and_pipeline_task_switch(self):
         class FakeModel:
             version = "fixture"
-            def __init__(self, *args):
+            def __init__(self, *args, **kwargs):
                 pass
             def screen(self, text, rule):
                 return {"decision": "retained", "reasons": [],
@@ -110,7 +110,8 @@ class HybridContractTests(unittest.TestCase):
             off = analyser([row("一般般")], BRANCH, now=NOW)
             self.assertEqual(off["counts"]["uncertain"], 1)
             self.assertEqual(settings.as_dict(), snapshot)
-            self.assertEqual(set(snapshot), {"llm_enabled", "llm_model", "llm_url"})
+            self.assertEqual(set(snapshot), {"llm_enabled", "llm_model", "llm_url", "llm_num_ctx",
+                                             "llm_num_predict", "llm_fallback_policy"})
             settings.update(llm_enabled=True)
             with patch("backend.pipeline.OllamaAssessor", FakeModel):
                 on = analyser([row("一般般")], BRANCH, now=NOW)

@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field, StrictBool
 from backend.logging_setup import configure_logging
 
 from .config import ADMIN_VERSION, admin_port, admin_token
+from .services import backend as backend_service
 from .services import llm, logs, status, tunnel
 
 configure_logging("admin")
@@ -30,6 +31,25 @@ class SettingsUpdate(BaseModel):
     llm_enabled: StrictBool
     llm_model: str | None = Field(default=None, max_length=200)
     llm_url: str | None = Field(default=None, max_length=500)
+    llm_num_ctx: int | None = Field(default=None, ge=1024, le=32768)
+    llm_num_predict: int | None = Field(default=None, ge=128, le=4096)
+    llm_fallback_policy: Literal["exclude", "retain_with_warning"] | None = None
+
+
+class BenchmarkRequest(BaseModel):
+    llm_model: str | None = Field(default=None, max_length=200)
+    llm_url: str | None = Field(default=None, max_length=500)
+    llm_num_ctx: int | None = Field(default=None, ge=1024, le=32768)
+    llm_num_predict: int | None = Field(default=None, ge=128, le=4096)
+
+
+class BackendActionRequest(BaseModel):
+    force: StrictBool = False
+    drain: StrictBool = False
+
+
+class BackendGuardRequest(BaseModel):
+    enabled: StrictBool
 
 
 class DeployRequest(BaseModel):
@@ -99,6 +119,45 @@ def put_settings(payload: SettingsUpdate, _=Depends(require_admin)):
         raise HTTPException(409, str(exc)) from exc
 
 
+@app.get("/api/backend/status")
+def backend_status(_=Depends(require_admin)):
+    return backend_service.status()
+
+
+@app.post("/api/backend/start")
+def backend_start(_=Depends(require_admin)):
+    try:
+        return backend_service.start()
+    except backend_service.BackendServiceError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
+
+
+@app.post("/api/backend/stop")
+def backend_stop(payload: BackendActionRequest | None = None, _=Depends(require_admin)):
+    body = payload or BackendActionRequest()
+    try:
+        return backend_service.stop(force=body.force, drain=body.drain)
+    except backend_service.BackendServiceError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
+
+
+@app.post("/api/backend/restart")
+def backend_restart(payload: BackendActionRequest | None = None, _=Depends(require_admin)):
+    body = payload or BackendActionRequest()
+    try:
+        return backend_service.restart(force=body.force, drain=body.drain)
+    except backend_service.BackendServiceError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
+
+
+@app.post("/api/backend/guard")
+def backend_guard(payload: BackendGuardRequest, _=Depends(require_admin)):
+    try:
+        return backend_service.set_guard(payload.enabled)
+    except backend_service.BackendServiceError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
+
+
 @app.get("/api/llm/models")
 def get_models(_=Depends(require_admin)):
     current = llm.get_settings()
@@ -113,7 +172,32 @@ def test_llm(_=Depends(require_admin)):
     if not model or not url:
         raise HTTPException(422, "llm_model and llm_url are required.")
     try:
-        return {"enabled": bool(current.get("llm_enabled")), **llm.test(model, url)}
+        return {"enabled": bool(current.get("llm_enabled")),
+                **llm.test(model, url, num_ctx=int(current.get("llm_num_ctx", 8192)),
+                           num_predict=int(current.get("llm_num_predict", 768)))}
+    except Exception as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@app.get("/api/llm/presets")
+def get_llm_presets(_=Depends(require_admin)):
+    return {"items": llm.presets()}
+
+
+@app.post("/api/llm/benchmark")
+def benchmark_llm(payload: BenchmarkRequest | None = None, _=Depends(require_admin)):
+    current = llm.get_settings()
+    body = payload or BenchmarkRequest()
+    model = body.llm_model or current.get("llm_model") or ""
+    url = body.llm_url or current.get("llm_url") or ""
+    if not model or not url:
+        raise HTTPException(422, "llm_model and llm_url are required.")
+    try:
+        return llm.benchmark(
+            model, url,
+            num_ctx=body.llm_num_ctx or int(current.get("llm_num_ctx", 8192)),
+            num_predict=body.llm_num_predict or int(current.get("llm_num_predict", 768)),
+        )
     except Exception as exc:
         raise HTTPException(502, str(exc)) from exc
 

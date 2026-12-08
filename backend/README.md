@@ -91,10 +91,10 @@ $env:OLLAMA_CONTEXT_LENGTH='4096'
 `uncertain` 评论的处理方式：
 
 - LLM 开关打开：交给本地模型判断 `retained` / `flagged`，保留的评论再抽取方面与原文片段；
-- LLM 开关关闭，或模型不可用：这些评论不进入评分、摘要和最终报告，计数写入 `counts.uncertain`，报告带 `UNCERTAIN_REVIEWS_EXCLUDED` 警告；
+- LLM 开关关闭，或模型不可用：默认策略 `exclude` 将这些评论排除出评分、摘要和最终报告，计数写入 `counts.uncertain`，报告带 `UNCERTAIN_REVIEWS_EXCLUDED` 警告；若设置 `llm_fallback_policy=retain_with_warning`，则保留为 `retained` 并追加 `LLM_FALLBACK_RETAINED` 警告；
 - 模型调用失败会打开本轮任务的熔断，后续 `uncertain` 评论直接排除，不重复等待超时。
 
-开关保存在 `var/settings.json`（可用 `DINELENS_SETTINGS_PATH` 修改），启动时读取；规则模式不需要 Ollama。后台面板可通过以下接口读写：
+开关、`llm_num_ctx`、`llm_num_predict` 与 `llm_fallback_policy` 保存在 `var/settings.json`（可用 `DINELENS_SETTINGS_PATH` 修改），启动时读取；环境变量 `DINELENS_OLLAMA_NUM_CTX`、`DINELENS_OLLAMA_NUM_PREDICT`、`DINELENS_LLM_FALLBACK_POLICY` 只作为默认值。规则模式不需要 Ollama。后台面板可通过以下接口读写：
 
 ```text
 GET /settings
@@ -117,7 +117,9 @@ X-Admin-Token: <DINELENS_ADMIN_TOKEN>
 面板提供：
 
 - 后端、本地 `/web/analysis.html`、Cloudflare Tunnel、Pages、LLM、SQLite 和 Git 状态；
-- LLM 开关/模型/URL 的保存与真实 screening 测试；
+- LLM 开关/模型/URL/生成参数/降级策略的保存与真实 screening 测试；
+- 模型预设与一键基准测试（筛查/方面样本、延迟、JSON 失败率）；
+- 单任务 `llm_enabled` 覆盖用于 A/B 对照；
 - 隧道启停/重启/守护模式、档案与端口切换、本地服务启停及前端部署预览/确认；
 - 后端、隧道、Admin 日志查看和最近失败任务。
 
@@ -145,8 +147,8 @@ X-Admin-Token: <DINELENS_ADMIN_TOKEN>
 | --- | --- | --- | --- |
 | GET | `/` | 200 | 健康检查 |
 | GET | `/status` | 200 | worker、队列和任务计数（本地面板/监控用） |
-| GET | `/settings` | 200 | 读取 LLM 开关、模型和 URL（需 admin token，仅本地访问） |
-| PUT | `/settings` | 200 | 更新 LLM 设置（需 admin token，仅本地访问；对新任务生效） |
+| GET | `/settings` | 200 | 读取 LLM 开关、模型、URL、生成参数和降级策略（需 admin token，仅本地访问） |
+| PUT | `/settings` | 200 | 更新 LLM 设置（需 admin token，仅本地访问；对新任务生效），支持 `llm_num_ctx`、`llm_num_predict`、`llm_fallback_policy` |
 | POST GET | `/owner-session` | 201 或 200 | 建立或读取匿名会话 |
 | GET | `/branches?q=名称&city=城市&source=amap` | 200 | 搜索分店，`source` 支持 `amap`/`baidu`/`meituan`，可附 `city_code`（需匿名会话，每分钟限流 20 次） |
 | POST | `/jobs` | 201 | 创建任务，可带 `Idempotency-Key` |
@@ -208,4 +210,4 @@ $env:DINELENS_OLLAMA_URL='http://127.0.0.1:11434'
 python -m pytest backend/test_local_model_live.py -q
 ```
 
-默认测试不会启动浏览器或调用本机模型，因此跳过 24 项（22 个浏览器 E2E 测试 + 1 个本地 Ollama 实时测试 + 1 个本地 embedding 模型测试）；当前默认测试为 158 passed、24 skipped、29 subtests passed，开启 `DINELENS_BROWSER_TESTS=1` 后为 174 passed、2 skipped、29 subtests passed；单独开启 `DINELENS_OLLAMA_TESTS=1` 使用本机 `qwen2.5:7b` 可全绿通过（1 passed + 6 subtests）。浏览器测试使用真实页面、API、分析和数据库，并在采集边界注入固定样本。可选择 `chrome` 或安装 Playwright Chromium 后调整测试启动通道。测试、算法指标及真实来源检查记录位于 `docs/personal_delivery.md`、`docs/hybrid_review_analysis_phase1.md` 和 `docs/validation/`。
+默认测试不会启动浏览器或调用本机模型，因此跳过 24 项（22 个浏览器 E2E 测试 + 1 个本地 Ollama 实时测试 + 1 个本地 embedding 模型测试）；当前默认测试为 176 passed、24 skipped、34 subtests passed；开启 `DINELENS_BROWSER_TESTS=1` 后按本机浏览器环境运行完整 E2E；单独开启 `DINELENS_OLLAMA_TESTS=1` 使用本机 `qwen2.5:7b` 可全绿通过（1 passed + 6 subtests）。浏览器测试使用真实页面、API、分析和数据库，并在采集边界注入固定样本。可选择 `chrome` 或安装 Playwright Chromium 后调整测试启动通道。测试、算法指标及真实来源检查记录位于 `docs/personal_delivery.md`、`docs/hybrid_review_analysis_phase1.md` 和 `docs/validation/`。

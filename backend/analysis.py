@@ -442,10 +442,12 @@ class AnalysisEngine:
             warnings.append("REJECTED_SOURCE_RECORDS")
         if uncertain:
             warnings.append("UNCERTAIN_REVIEWS_EXCLUDED")
-            if any("LLM_DISABLED" in a["reasons"] for a in assessments):
-                warnings.append("LLM_DISABLED")
-            if any("LLM_UNAVAILABLE" in a["reasons"] for a in assessments):
-                warnings.append("LLM_UNAVAILABLE")
+        if any("LLM_FALLBACK_RETAINED" in a["reasons"] for a in assessments):
+            warnings.append("LLM_FALLBACK_RETAINED")
+        if any("LLM_DISABLED" in a["reasons"] for a in assessments):
+            warnings.append("LLM_DISABLED")
+        if any("LLM_UNAVAILABLE" in a["reasons"] for a in assessments):
+            warnings.append("LLM_UNAVAILABLE")
         cancel_check()
         dataset = hashlib.sha256(json.dumps(rows, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
         return {"branch": branch, "counts": {"received": len(rows), "unique": len(unique), "duplicates": len(duplicates), "rejected": len(rejected),

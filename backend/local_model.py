@@ -41,8 +41,14 @@ class ScreeningResult(BaseModel):
 class OllamaAssessor:
     version = "aspects_v6_rules_v2"
 
-    def __init__(self, model, base_url="http://127.0.0.1:11434", timeout=60, session=None):
+    def __init__(self, model, base_url="http://127.0.0.1:11434", timeout=60, session=None, *,
+                 num_ctx=8192, num_predict=768):
+        if not 1024 <= int(num_ctx) <= 32768:
+            raise ValueError("num_ctx must be between 1024 and 32768")
+        if not 128 <= int(num_predict) <= 4096:
+            raise ValueError("num_predict must be between 128 and 4096")
         self.model, self.base_url, self.timeout = model, base_url.rstrip("/"), timeout
+        self.num_ctx, self.num_predict = int(num_ctx), int(num_predict)
         self.session = session or requests.Session()
 
     def embed(self, texts):
@@ -101,7 +107,8 @@ class OllamaAssessor:
                 response = self.session.post(self.base_url + "/api/chat", timeout=self.timeout, json={
                     "model": self.model, "stream": False, "format": schema,
                     "messages": messages,
-                    "options": {"temperature": 0, "seed": 0, "num_predict": 1024, "num_ctx": 8192},
+                    "options": {"temperature": 0, "seed": 0,
+                                "num_predict": max(self.num_predict, 1024), "num_ctx": self.num_ctx},
                 })
                 response.raise_for_status()
                 result = ModelOpinions.model_validate_json(response.json()["message"]["content"])
@@ -199,7 +206,8 @@ class OllamaAssessor:
                 response = self.session.post(self.base_url + "/api/chat", timeout=self.timeout, json={
                     "model": self.model, "stream": False, "format": schema,
                     "messages": messages,
-                    "options": {"temperature": 0, "seed": 0, "num_predict": 768, "num_ctx": 8192},
+                    "options": {"temperature": 0, "seed": 0,
+                                "num_predict": self.num_predict, "num_ctx": self.num_ctx},
                 })
                 response.raise_for_status()
                 result = ScreeningResult.model_validate_json(response.json()["message"]["content"])
