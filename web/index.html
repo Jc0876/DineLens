@@ -1,44 +1,215 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-CN">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>DineLens</title>
-<style>
-  body { font-family: -apple-system, "Microsoft YaHei", sans-serif; display: flex; flex-direction: column;
-         align-items: center; justify-content: center; min-height: 90vh; margin: 0;
-         background: #f0f6ff; color: #1f3864; gap: 12px; }
-  h1 { margin: 0; font-size: 32px; }
-  p { margin: 0; color: #556; font-size: 14px; }
-  button, .link-button { padding: 10px 24px; font-size: 16px; border: none; border-radius: 8px;
-           background: #1f3864; color: #fff; cursor: pointer; text-decoration: none; }
-  button:hover, .link-button:hover { background: #2a4a85; }
-  .link-button.secondary { background: #e6eeee; color: #1f3864; }
-  .link-button.secondary:hover { background: #d8e4e4; }
-  #result { font-size: 14px; color: #555; max-width: 560px; text-align: center;
-            white-space: pre-wrap; word-break: break-all; }
-</style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DineLens · 餐厅评论分析</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%231c1917'/%3E%3Ccircle cx='16' cy='16' r='6' fill='%23c2622d'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="landing.css">
+  <script src="api.js" defer></script>
+  <script src="landing.js" defer></script>
 </head>
-<body>
-  <h1>DineLens</h1>
-  <p>前端托管在 Cloudflare Pages · 后端通过隧道连接家里的电脑</p>
-  <button onclick="testBackend()">测试后端连通</button>
-  <a class="link-button" href="analysis.html">分析餐厅评论与查看历史</a>
-  <a class="link-button secondary" href="jobs-demo.html">任务与取消演示</a>
-  <div id="result">未测试</div>
+<body class="mode-stage phase-vortex">
+  <!-- Top Floating Navigation -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <a class="brand" href="index.html">
+        <span>DineLens</span>
+      </a>
+      <button id="replay-intro" type="button" class="ghost-pill" hidden title="回到主页">回到主页</button>
+    </div>
+    <div class="topbar-right">
+      <button id="drawer-toggle" type="button" class="ghost-pill" aria-haspopup="dialog" aria-expanded="false">
+        <span>历史与通知</span>
+        <span id="unread-badge" class="badge-count" hidden>0</span>
+      </button>
+    </div>
+  </header>
 
-<script>
-async function testBackend() {
-  const el = document.getElementById('result');
-  el.textContent = '请求中...';
-  try {
-    const resp = await fetch(location.pathname.startsWith('/web/') ? '/' : '/api/', { cache: 'no-store' });
-    const text = await resp.text();
-    el.textContent = '后端返回: HTTP ' + resp.status + '\n' + text.slice(0, 300);
-  } catch (err) {
-    el.textContent = '请求失败: ' + err;
-  }
-}
-</script>
+  <!-- Food Vortex Overlay (active during intro animation) -->
+  <div id="vortex-layer" aria-hidden="true"></div>
+  <button id="skip-intro" type="button" class="skip-hint">点击跳过开场动画</button>
+
+  <!-- Main Stage: Centered Thought Cloud -> Morphing Dialog -->
+  <main class="stage" id="stage">
+    <div class="thought-shell">
+      <section class="thought-box" id="thought-box" aria-label="DineLens 餐厅分析对话框">
+        <!-- Intro cloud label -->
+        <div class="cloud-puffs" id="cloud-puffs">
+          <div class="cloud-title">今天吃点什么？</div>
+          <div class="cloud-sub">正在汇聚灵感...</div>
+        </div>
+
+        <!-- Rectangular Dialog Body -->
+        <div class="dialog-content" id="dialog-content">
+          <!-- Step A: Search Form -->
+          <div id="panel-search">
+            <div class="dialog-head">
+              <div>
+                <h1>今天想查哪家餐厅？</h1>
+                <p>输入餐厅名、城市与平台，先核对分店地址再开始深度分析。</p>
+              </div>
+            </div>
+            <form id="search-form">
+              <div class="form-grid">
+                <div class="field">
+                  <label for="restaurant">餐厅名称</label>
+                  <input id="restaurant" required maxlength="200" autocomplete="off" placeholder="例如：麦当劳">
+                </div>
+                <div class="field">
+                  <label for="city">城市</label>
+                  <input id="city" required maxlength="100" autocomplete="address-level2" placeholder="例如：珠海">
+                </div>
+              </div>
+
+              <div class="source-row">
+                <span class="field-label">评论来源平台</span>
+                <select id="source" hidden aria-label="评论来源">
+                  <option value="amap">高德地图</option>
+                  <option value="baidu">百度地图</option>
+                  <option value="meituan">美团外卖</option>
+                </select>
+                <div class="source-pills" role="group" aria-label="选择评论来源">
+                  <button type="button" class="source-pill" data-source="amap" aria-pressed="true">高德地图</button>
+                  <button type="button" class="source-pill" data-source="baidu" aria-pressed="false">百度地图</button>
+                  <button type="button" class="source-pill" data-source="meituan" aria-pressed="false">美团外卖</button>
+                </div>
+              </div>
+
+              <details class="advanced-toggle">
+                <summary>可选高级参数（高德/百度城市代码）</summary>
+                <div class="field">
+                  <label for="city-code">城市代码</label>
+                  <input id="city-code" inputmode="numeric" pattern="[0-9]{1,8}" placeholder="可选，留空自动识别">
+                </div>
+              </details>
+
+              <div class="form-actions">
+                <button id="search-button" type="submit" class="btn-primary">搜索分店</button>
+              </div>
+            </form>
+            <p id="message" class="dialog-status" role="status" aria-live="polite"></p>
+          </div>
+
+          <!-- Step B: Branch Candidates Confirmation -->
+          <div id="panel-candidates" hidden>
+            <div class="subpanel-bar">
+              <h2>核对并确认分店</h2>
+              <button id="back-to-search" type="button" class="link-btn">修改搜索条件</button>
+            </div>
+            <p id="candidates-hint" class="dialog-status" style="margin-top:0; margin-bottom:10px;"></p>
+            <div id="candidates" class="candidate-list" aria-label="候选分店"></div>
+          </div>
+
+          <!-- Step C: Running Task Progress -->
+          <div id="panel-task" hidden>
+            <div class="subpanel-bar">
+              <h2 id="task-branch-title">正在分析餐厅</h2>
+              <button id="task-new-search" type="button" class="link-btn" hidden>重新搜索</button>
+            </div>
+            <div class="stage-track" aria-label="任务阶段">
+              <div class="stage-step" data-stage="queued">1. 排队中</div>
+              <div class="stage-step" data-stage="collecting">2. 采集评论</div>
+              <div class="stage-step" data-stage="analysing">3. 筛查与评分</div>
+            </div>
+            <p id="task-state" class="task-live-text" role="status" aria-live="polite">准备就绪...</p>
+            <div class="task-actions">
+              <button id="cancel-task" type="button" class="btn-danger">取消任务</button>
+              <button id="open-ready-report" type="button" class="btn-primary" hidden>展开分析报告</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- Bottom-Center Mascot Dock -->
+  <div class="mascot-dock" id="mascot-dock" aria-hidden="true">
+    <div class="thought-trail">
+      <span class="thought-dot big"></span>
+      <span class="thought-dot small"></span>
+    </div>
+    <div class="mascot-stage">
+      <!-- Hand-drawn comic burst strokes shown while pulling dialog open -->
+      <svg class="pull-burst" viewBox="0 0 300 180" fill="none" stroke="#1c1917" stroke-width="3.2" stroke-linecap="round">
+        <path d="M24 72 L46 80 M14 102 L40 100 M28 130 L48 118" />
+        <path d="M276 72 L254 80 M286 102 L260 100 M272 130 L252 118" />
+        <path d="M112 18 L118 36 M150 10 L150 30 M188 18 L182 36" stroke="#c2622d" />
+      </svg>
+      <img id="mascot-think" class="mascot-img" src="assets/mascot-think.png?v=2" alt="">
+      <img id="mascot-expand" class="mascot-img" src="assets/mascot-expand.png" alt="">
+    </div>
+  </div>
+
+  <!-- Fixed Bottom-Left Backend Connectivity Indicator Lamp -->
+  <div class="status-lamp-wrap" id="status-lamp-wrap">
+    <div id="lamp-popover" class="lamp-popover" role="dialog" aria-label="后端连通状态详情" hidden>
+      <p id="lamp-popover-title" class="lamp-popover-title">后端连通检测</p>
+      <p id="lamp-popover-detail" class="lamp-popover-detail">正在检测...</p>
+      <button id="lamp-recheck" type="button" class="btn-secondary">重新检测</button>
+    </div>
+    <button id="backend-lamp" type="button" class="status-lamp" data-state="checking" aria-expanded="false" title="点击查看后端连通详情">
+      <span class="lamp-bulb" aria-hidden="true"></span>
+      <span id="lamp-label">检测后端中</span>
+    </button>
+  </div>
+
+  <!-- History & Notifications Slide-Over Drawer -->
+  <div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
+  <aside id="drawer" class="drawer" role="dialog" aria-modal="true" aria-label="历史报告与通知" hidden>
+    <div class="drawer-header">
+      <h2>历史与报告通知</h2>
+      <button id="drawer-close" type="button" class="btn-secondary">关闭</button>
+    </div>
+    <div class="drawer-body">
+      <section class="drawer-section">
+        <div class="drawer-section-head">
+          <h3>报告通知 <span id="unread-count"></span></h3>
+        </div>
+        <p id="notification-status" class="drawer-note" role="status"></p>
+        <div id="notifications"></div>
+        <div class="drawer-item-actions" style="margin-top:10px;">
+          <button id="enable-browser-notify" type="button" class="btn-secondary">开启浏览器桌面提醒</button>
+          <button id="more-notifications" type="button" class="btn-secondary" hidden>更多通知</button>
+        </div>
+        <p id="browser-notify-hint" class="drawer-note" style="margin-top:6px; margin-bottom:0;"></p>
+      </section>
+
+      <section class="drawer-section">
+        <div class="drawer-section-head">
+          <h3>我的历史报告</h3>
+          <button id="refresh-history" type="button" class="btn-secondary">刷新</button>
+        </div>
+        <p class="drawer-note">历史凭证保存在当前浏览器。清除浏览器数据后会失去访问凭证，删除历史将同步关闭对应报告和分享。</p>
+        <div id="history"></div>
+        <button id="more-history" type="button" class="btn-secondary" style="margin-top:10px;" hidden>加载更多</button>
+      </section>
+    </div>
+  </aside>
+
+  <!-- Full-Screen Expanded Analysis Report View -->
+  <section id="report-screen" class="report-screen" aria-label="餐厅分析报告全屏页" hidden>
+    <header class="report-topbar">
+      <div class="report-topbar-left">
+        <button id="report-back" type="button" class="btn-secondary">← 返回继续查</button>
+        <span id="report-topbar-title" class="report-topbar-title">餐厅分析报告</span>
+      </div>
+      <div class="report-topbar-actions">
+        <a id="report-standalone-link" class="ghost-pill" href="report.html" target="_blank" rel="noopener noreferrer">独立报告页</a>
+        <button id="report-jump-share" type="button" class="ghost-pill">分享报告</button>
+      </div>
+    </header>
+    <div class="report-main">
+      <p id="report-status" class="dialog-status" role="status" style="margin-top:0; margin-bottom:14px;"></p>
+      <div id="report-body"></div>
+      <section id="report-sharing" class="report-card" hidden>
+        <h2>分享报告</h2>
+        <p class="drawer-note" style="font-size:13px;">持有链接的人可以只读查看本报告（剥离完整原文与筛查明细，仅展示短引文）。你可以随时撤销后续访问。</p>
+        <button id="create-share" type="button" class="btn-primary" style="flex:none;">创建只读分享链接</button>
+        <div id="share-result"></div>
+        <div id="share-list"></div>
+      </section>
+    </div>
+  </section>
 </body>
 </html>
